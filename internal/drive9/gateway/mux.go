@@ -76,7 +76,7 @@ func (m *mux) guard() error {
 	}
 	if err := m.check(m.ctx); err != nil {
 		m.cancel(err)
-		return err
+		return context.Cause(m.ctx)
 	}
 	return context.Cause(m.ctx)
 }
@@ -201,6 +201,10 @@ func (m *mux) exchange(ctx context.Context, build func(uint64) *pb.AGSFrame) (*p
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
+	// Once a request can reach the wire, losing its caller invalidates
+	// the whole stream, including a sender blocked in gRPC flow control.
+	stop := context.AfterFunc(ctx, func() { m.cancel(context.Cause(ctx)) })
+	defer stop()
 	m.seq++
 	req := build(m.seq)
 	m.expected.Store(m.seq)
@@ -214,6 +218,10 @@ func (m *mux) exchange(ctx context.Context, build func(uint64) *pb.AGSFrame) (*p
 	case <-m.ctx.Done():
 		return nil, context.Cause(m.ctx)
 	case r := <-m.replies:
+		if err := ctx.Err(); err != nil {
+			m.cancel(err)
+			return nil, err
+		}
 		if err := m.guard(); err != nil {
 			return nil, err
 		}

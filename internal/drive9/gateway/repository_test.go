@@ -260,3 +260,62 @@ func TestSealed(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+type blockedWire struct {
+	*wire
+	entered chan struct{}
+}
+
+func (w *blockedWire) Send(f *pb.AGSFrame) error {
+	if f.GetFsRequest() != nil {
+		close(w.entered)
+		<-w.ctx.Done()
+		return w.ctx.Err()
+	}
+	return w.wire.Send(f)
+}
+
+func TestCloseDuringBlockedSend(t *testing.T) {
+	for _, tc := range []string{"close", "caller"} {
+		t.Run(tc, func(t *testing.T) {
+			ready := make(chan *repository, 1)
+			call, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s, w, _, _ := setup(t, func(ctx context.Context, op *Operation) error {
+				r, _, e := op.bind(ctx, policy{"repo"}, 1)
+				if e != nil {
+					return e
+				}
+				ready <- r
+				_, err := r.Call(call, &pb.FsRequest{Op: &pb.FsRequest_Stat{Stat: &pb.FsStatOp{}}})
+				if !errors.Is(err, context.Canceled) {
+					t.Error(err)
+				}
+				return err
+			})
+			b := &blockedWire{wire: w, entered: make(chan struct{})}
+			done := make(chan error, 1)
+			go func() { done <- s.Handle(b) }()
+			w.bindReply(t, 1)
+			select {
+			case <-b.entered:
+			case <-w.ctx.Done():
+				t.Fatal("send not entered")
+			}
+			r := <-ready
+			if tc == "close" {
+				r.Close()
+			} else {
+				cancel()
+			}
+			select {
+			case e := <-done:
+				if e == nil || w.ctx.Err() != nil {
+					t.Fatal(e, w.ctx.Err())
+				}
+			case <-w.ctx.Done():
+				t.Fatal("session deadline reached")
+			}
+		})
+	}
+}
