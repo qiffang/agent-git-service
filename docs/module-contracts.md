@@ -691,6 +691,11 @@ Verify runs after the operation and all stop calls have joined. Failure
 to remove a busy leaf retains its handle for one final kill, verification
 and removal attempt. Permanent failure closes the handle and quarantines
 the slot. The base group must independently verify mounts and connections.
-The private mount fixture exercises the runner without cgroup accounting. TestProcessLeaf runs only with AGS_TEST_CGROUP_PARENT
+TestPrivateHTTP uses the low-level runner when AGS_TEST_CGROUP_PARENT
+is absent. With an exclusively delegated parent, the same read and push
+cases require Pool.Supervise, check both helper PIDs and a third process
+in cgroup.procs during HEAD reads, exclude the test parent, and verify
+leaf removal and slot release. An empty or unusable configured path fails
+the test. The repository and base cleanup group remain test doubles. TestProcessLeaf runs only with AGS_TEST_CGROUP_PARENT
 set to a dedicated writable test parent. It starts and kills a test child
 inside a newly created leaf.

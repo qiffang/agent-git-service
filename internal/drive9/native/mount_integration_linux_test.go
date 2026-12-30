@@ -25,6 +25,7 @@ import (
 )
 
 type kernelFiles struct {
+	onHead   func() error
 	roots    atomic.Int32
 	created  atomic.Bool
 	readHead atomic.Bool
@@ -50,6 +51,11 @@ func (f *kernelFiles) Call(_ context.Context, q *pb.FsRequest) (*pb.FsResponse, 
 		start := min(r.Offset, int64(len(head)))
 		end := min(start+int64(r.Length), int64(len(head)))
 		if start == 0 && end > 0 {
+			if f.onHead != nil {
+				if err := f.onHead(); err != nil {
+					return nil, err
+				}
+			}
 			f.readHead.Store(true)
 		}
 		return &pb.FsResponse{Data: []byte(head[start:end]), Eof: end == int64(len(head))}, nil
@@ -285,6 +291,11 @@ func TestMountInitFixture(t *testing.T) {
 // This test goes through the production init and adapter rather than
 // TestMountInitFixture. The minimal bare repository remains simulated.
 func TestPrivateHTTP(t *testing.T) {
+	path, supervised := os.LookupEnv("AGS_TEST_CGROUP_PARENT")
+	if supervised && path == "" {
+		t.Fatal("empty cgroup parent")
+	}
+	t.Logf("cgroup supervision enabled: %t", supervised)
 	const lsRefs = "0014command=ls-refs\n00010000"
 	u, del := deleteRequest()
 	for _, tc := range []struct {
@@ -335,14 +346,17 @@ func TestPrivateHTTP(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				go func() {
-					done <- runHTTP((*exec.Cmd).Start, ctx, tc.req, ep, launch, LaunchLimits{TmpBytes: 8 << 20, FileDescriptors: 128}, input, output, gate)
-				}()
-			} else {
-				go func() {
-					done <- runHTTP((*exec.Cmd).Start, ctx, tc.req, ep, launch, LaunchLimits{TmpBytes: 8 << 20, FileDescriptors: 128}, input, output, nil)
-				}()
 			}
+			go func() {
+				defer output.Close()
+				defer input.Close()
+				limits := LaunchLimits{TmpBytes: 8 << 20, FileDescriptors: 128}
+				if supervised {
+					done <- supervisedHTTP(ctx, path, files, tc.req, ep, launch, limits, input, output, gate)
+					return
+				}
+				done <- runHTTP((*exec.Cmd).Start, ctx, tc.req, ep, launch, limits, input, output, gate)
+			}()
 			stop := context.AfterFunc(ctx, func() { r.Close() })
 			defer stop()
 			raw, err := io.ReadAll(io.LimitReader(r, 65537))
