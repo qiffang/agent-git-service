@@ -11,3 +11,10 @@ import (
 func (op *Operation) ReadHTTP(ctx context.Context, pool *native.Pool, group native.Group, limits ReadLimits) error {
 	return op.readHTTP(ctx, pool, group, limits, native.RunRead)
 }
+
+// PushHTTP owns the primary binding and releases it before forwarding any
+// status. BodyBytes limits only unknown-length requests. Known lengths
+// stream under the negotiated MaxPushBytes limit.
+func (op *Operation) PushHTTP(ctx context.Context, policy RepositoryPolicy, pool *native.Pool, group native.Group, limits ReadLimits) error {
+	return op.pushHTTP(ctx, policy, pool, group, limits, native.RunPush)
+}

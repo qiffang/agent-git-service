@@ -622,3 +622,13 @@ only a report denying every ref. The caller must still check FinishCGI
 after process and cleanup success. A missing marker, bad exchange or
 unconfirmed publication aborts the operation. Read-only version 1
 receives neither this mount nor the publication channel.
+
+Operation.PushHTTP reserves the native slot before freezing the request.
+It owns and closes the primary binding. A declared request length streams
+under MaxPushBytes. For unknown lengths, BodyBytes also bounds the private
+in-memory replay. The publication callback waits for successful input EOF
+and pipe close. Reserve memory for the request prefix, bounded replay,
+8 KiB CGI headers, 2 MiB status and parsing/allocation overhead. No headers
+or status may leave the gateway until process exit, group cleanup and
+FinishCGI verification against the same gate. A missing confirmation is
+indeterminate and requires result lookup, never blind retry.

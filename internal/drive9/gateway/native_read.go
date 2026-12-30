@@ -13,7 +13,7 @@ import (
 )
 
 // ReadLimits are reserved by the execution group, never selected by the
-// client. BodyBytes bounds the private upload-pack negotiation buffer.
+// client. BodyBytes bounds private negotiation and chunked push buffers.
 type ReadLimits struct {
 	UID, GID, IDBytes uint32
 	TmpBytes          uint64
@@ -47,19 +47,15 @@ func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group nati
 		}
 		var body bytes.Buffer
 		if !route.Discovery {
-			n, e := io.Copy(&body, io.LimitReader(op, limits.BodyBytes+1))
-			if e != nil {
+			if e = bufferCGI(&body, op, limits.BodyBytes); e != nil {
 				return e
-			}
-			if n > limits.BodyBytes {
-				return ErrProtocol
 			}
 		}
 		req, e := op.cgiRequest(int64(body.Len()))
 		if e != nil {
 			return e
 		}
-		return op.pipeCGI(active, &body, func(c context.Context, in, out *os.File) error { return run(c, req, ep, l, limits.TmpBytes, in, out) })
+		return op.pipeCGI(active, &body, nil, op.ForwardCGI, func(c context.Context, in, out *os.File) error { return run(c, req, ep, l, limits.TmpBytes, in, out) })
 	})
 	if err != nil {
 		return err
@@ -67,7 +63,7 @@ func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group nati
 	return op.WriteBody(nil, true)
 }
 
-func (op *Operation) pipeCGI(ctx context.Context, body io.Reader, run func(context.Context, *os.File, *os.File) error) error {
+func (op *Operation) pipeCGI(ctx context.Context, body io.Reader, delivered chan<- struct{}, consume func(io.Reader) error, run func(context.Context, *os.File, *os.File) error) error {
 	in, w, err := os.Pipe()
 	if err != nil {
 		return err
@@ -92,6 +88,9 @@ func (op *Operation) pipeCGI(ctx context.Context, body io.Reader, run func(conte
 			cancel()
 			op.mux.cancel(err)
 		}
+		if err == nil && delivered != nil {
+			close(delivered)
+		}
 		sent <- err
 	}()
 	go func() {
@@ -104,9 +103,10 @@ func (op *Operation) pipeCGI(ctx context.Context, body io.Reader, run func(conte
 		}
 		exited <- err
 	}()
-	err = op.ForwardCGI(r)
+	err = consume(r)
 	if err != nil {
 		cancel()
+		op.mux.cancel(err)
 	}
 	return errors.Join(err, <-sent, <-exited, ctx.Err())
 }

@@ -24,6 +24,10 @@ type PushSession struct {
 // Push validates the decompressed prefix before permitting native receive-pack.
 // The returned reader replays that prefix and streams the remaining pack.
 func (op *Operation) Push(ctx context.Context, policy RepositoryPolicy) (*PushSession, error) {
+	return op.push(ctx, policy, nil)
+}
+
+func (op *Operation) push(ctx context.Context, policy RepositoryPolicy, delivered <-chan struct{}) (*PushSession, error) {
 	if op == nil || op.start == nil || op.mux == nil {
 		return nil, ErrProtocol
 	}
@@ -51,6 +55,15 @@ func (op *Operation) Push(ctx context.Context, policy RepositoryPolicy) (*PushSe
 		return nil, ErrProtocol
 	}
 	gate, e := receive.New(i, func(c context.Context, req receive.Intent) (map[string]bool, error) {
+		if delivered != nil {
+			select {
+			case <-delivered:
+			case <-c.Done():
+				return nil, c.Err()
+			case <-op.mux.ctx.Done():
+				return nil, context.Cause(op.mux.ctx)
+			}
+		}
 		return r.publish(c, req, "proc_receive")
 	})
 	if e != nil {
