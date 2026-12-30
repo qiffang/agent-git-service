@@ -201,8 +201,6 @@ func (c *Client) Call(ctx context.Context, q *pb.FsRequest) (*pb.FsResponse, err
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(context.Canceled)
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	if c.seq == 0 {
