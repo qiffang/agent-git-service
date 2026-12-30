@@ -111,6 +111,7 @@ func main() {
 	_, e = stream.Recv()
 	require(e == io.EOF)
 	checkUpload(ctx, client, start.Scope, start.Limits)
+	checkPack(ctx, client, start.Scope, start.Limits)
 }
 
 func checkUpload(ctx context.Context, client git.AGSGatewayClient, scope *pb.WorkspaceScope, limits *pb.SessionLimits) {
@@ -148,6 +149,63 @@ func checkUpload(ctx context.Context, client git.AGSGatewayClient, scope *pb.Wor
 		}
 	}
 	require(result.String() == "0000" && next().GetFinish().GetCompleted())
+	_, e = stream.Recv()
+	require(e == io.EOF)
+}
+
+func checkPack(ctx context.Context, client git.AGSGatewayClient, scope *pb.WorkspaceScope, limits *pb.SessionLimits) {
+	pack, e := os.ReadFile(os.Args[2])
+	check(e)
+	require(strings.HasPrefix(string(pack), "PACK"))
+	old, oid, ref := strings.Repeat("0", 40), os.Args[3], "refs/heads/topic"
+	line := old + " " + oid + " " + ref + "\x00report-status-v2 atomic\n"
+	raw := fmt.Sprintf("%04x%s0000", len(line)+4, line) + string(pack)
+	req, e := http.NewRequest("POST", "http://localhost/space/repo.git/git-receive-pack", strings.NewReader(raw))
+	check(e)
+	peek, intent, code, msg := git.FreezeReceivePack(req, 4096)
+	if code != 0 {
+		panic(msg)
+	}
+	defer peek.Close()
+	data, e := io.ReadAll(peek.Body)
+	check(e)
+	require(string(data) == raw)
+	id := strings.Repeat("d", 64)
+	binding, e := git.FormatSessionBinding(id, "t", "ws", 1)
+	check(e)
+	signed, e := git.AttachOutgoingAGSMetadata(ctx, "interop-test-only", binding)
+	check(e)
+	stream, e := client.Handle(signed)
+	check(e)
+	next := func() *pb.AGSFrame { f, e := stream.Recv(); check(e); return f }
+	start := &pb.SessionStart{ProtocolVersion: 1, SessionId: id, OpId: "pack", Scope: scope, Limits: limits,
+		Principal:   &pb.VerifiedPrincipal{SubjectType: "workspace_owner", SubjectId: "drive9_owner:ws", Space: "space", AllowedActions: []string{"read", "write"}},
+		HttpRequest: &pb.HttpRequestMeta{Method: "POST", Path: req.URL.Path, ContentLength: int64(len(data)), HasBody: true, Headers: map[string]*pb.HeaderValues{"Content-Type": {Values: []string{"application/x-git-receive-pack-request"}}}}, PushIntent: intent}
+	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_Start{Start: start}}))
+	require(next().GetStarted().GetMetaAuthEpoch() == 9)
+	require(next().GetHttpBodyCredit().GetChunks() >= 2)
+	// Do not deliver the pack until the frozen prefix has triggered binding.
+	split := len(data) - len(pack)
+	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_HttpBody{HttpBody: &pb.HttpBodyChunk{Data: data[:split]}}}))
+	frame := next()
+	for frame.GetHttpBodyCredit() != nil {
+		frame = next()
+	}
+	b := frame.GetBindRepo()
+	require(b.GetRepoId() == "2" && b.Slot == pb.RepoSlot_REPO_SLOT_PRIMARY && b.Mode == pb.AccessMode_ACCESS_MODE_READ_WRITE && !b.CreateIfMissing && b.OpId == "pack")
+	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_BindRepoResponse{BindRepoResponse: &pb.BindRepoResponse{ReqSeq: b.ReqSeq, Slot: b.Slot, WriteGeneration: 2, RootAttr: &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_DIR, LocalNodeId: "root"}}}}))
+	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_HttpBody{HttpBody: &pb.HttpBodyChunk{Data: data[split:], Eof: true}}}))
+	q := next().GetFsRequest()
+	op := q.GetPublishRefs()
+	require(op.GetSource() == "proc_receive" && op.Atomic && len(op.Updates) == 1 && q.MutSeq == 1 && q.Slot == b.Slot && q.ReqSeq > b.ReqSeq)
+	u := op.Updates[0]
+	require(u.RefName == ref && u.OldOid == old && u.NewOid == oid)
+	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_FsResponse{FsResponse: &pb.FsResponse{ReqSeq: q.ReqSeq, MutSeq: q.MutSeq, RefStatuses: []*pb.RefPublishStatus{{RefName: ref, Ok: true, CommittedOid: oid}}}}}))
+	head := next().GetHttpResponseHead()
+	require(head.GetStatusCode() == 200 && head.Headers["Content-Type"].Values[0] == "application/x-git-receive-pack-result")
+	ch := next().GetHttpResponseChunk()
+	require(ch.GetEof() && string(ch.Data) == "000eunpack ok\n0018ok refs/heads/topic\n0000")
+	require(next().GetFinish().GetCompleted())
 	_, e = stream.Recv()
 	require(e == io.EOF)
 }

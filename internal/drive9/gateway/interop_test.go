@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
 	"github.com/ngaut/agent-git-service/internal/drive9/native"
+	"github.com/ngaut/agent-git-service/internal/drive9/receive"
 	"google.golang.org/grpc"
 )
 
@@ -61,6 +63,7 @@ func TestDrive9Peer(t *testing.T) {
 	if out, e := exec.Command("git", "init", "--bare", filepath.Join(dir, "repo.git")).CombinedOutput(); e != nil {
 		t.Fatal(e, string(out))
 	}
+	pack, oid, socket := peerPack(t, dir)
 	a := new(auth)
 	s, err := New("interop-test-only", a, func(ctx context.Context, op *Operation) error {
 		if op.start.HttpRequest.Method == "GET" {
@@ -68,6 +71,9 @@ func TestDrive9Peer(t *testing.T) {
 		}
 		if op.start.HttpRequest.Path == "/space/repo.git/git-upload-pack" {
 			return checkPeerUpload(ctx, op, dir)
+		}
+		if op.start.OpId == "pack" {
+			return op.pushHTTP(ctx, policy{"repo"}, native.NewPool(), readGroup{}, ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 4096}, peerPush(dir, socket))
 		}
 		p, e := op.Push(ctx, policy{"repo"})
 		if e != nil {
@@ -99,12 +105,19 @@ func TestDrive9Peer(t *testing.T) {
 	defer g.Stop()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "run", "-mod=readonly", source, l.Addr().String())
+	cmd := exec.CommandContext(ctx, "go", "run", "-mod=readonly", source, l.Addr().String(), pack, oid)
 	cmd.Dir = root
 	if b, e := cmd.CombinedOutput(); e != nil {
 		t.Fatalf("%v: %s", e, b)
 	}
-	if a.admitted.Load() != 3 {
+	repo := filepath.Join(dir, "repo.git")
+	if err := exec.CommandContext(ctx, "git", "-C", repo, "cat-file", "-e", oid+"^{commit}").Run(); err != nil {
+		t.Fatal(err)
+	}
+	if b, e := exec.CommandContext(ctx, "git", "-C", repo, "for-each-ref").Output(); e != nil || len(b) != 0 {
+		t.Fatal("Git changed refs outside publisher", e)
+	}
+	if a.admitted.Load() != 4 {
 		t.Fatal("unexpected admission count")
 	}
 }
@@ -152,4 +165,74 @@ func checkPeerUpload(ctx context.Context, op *Operation, dir string) error {
 		cmd.Stdin, cmd.Stdout = in, out
 		return cmd.Run()
 	})
+}
+
+func peerPack(t *testing.T, dir string) (string, string, string) {
+	t.Helper()
+	source := t.TempDir()
+	git := func(stdin string, args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = source
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + source, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+		cmd.Stdin = strings.NewReader(stdin)
+		data, e := cmd.Output()
+		if e != nil {
+			t.Fatal(e)
+		}
+		return data
+	}
+	git("", "init", "-q")
+	git("", "-c", "user.name=fixture", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-qm", "fixture")
+	oid := strings.TrimSpace(string(git("", "rev-parse", "HEAD")))
+	pack := filepath.Join(source, "input.pack")
+	if e := os.WriteFile(pack, git(oid+"\n", "pack-objects", "--stdout", "--revs"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	socketDir, e := os.MkdirTemp("/tmp", "ags-peer-")
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { os.RemoveAll(socketDir) })
+	socket := filepath.Join(socketDir, "hook")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-ldflags", "-X main.socket="+socket, "-o", filepath.Join(dir, "hooks", "proc-receive"), "../../../cmd/ags-proc-receive")
+	if b, e := cmd.CombinedOutput(); e != nil {
+		t.Fatal(e, string(b))
+	}
+	return pack, oid, socket
+}
+
+// Use a temporary bare repository and connect the compiled hook directly
+// to the gateway gate. The Linux init relay is exercised separately.
+func peerPush(dir, socket string) pushRunner {
+	return func(ctx context.Context, q native.CGI, _ *filepipe.Endpoint, l adapter.Launch, _ uint64, in, out *os.File, gate *receive.Gate) error {
+		if !q.Receive || q.Discovery || l.Writable != 1 {
+			return ErrProtocol
+		}
+		listener, e := net.Listen("unix", socket)
+		if e != nil {
+			return e
+		}
+		done := make(chan error, 1)
+		go func() {
+			conn, err := listener.Accept()
+			if err == nil {
+				stop := context.AfterFunc(ctx, func() { conn.Close() })
+				if err = conn.SetDeadline(time.Now().Add(2 * time.Second)); err == nil {
+					err = gate.Serve(ctx, conn, conn)
+				}
+				stop()
+				conn.Close()
+			}
+			done <- err
+		}()
+		cmd := exec.CommandContext(ctx, "git", "http-backend")
+		cmd.Env = q.Environment()
+		cmd.Env[slices.Index(cmd.Env, "GIT_PROJECT_ROOT=/")] = "GIT_PROJECT_ROOT=" + dir
+		cmd.Env[slices.Index(cmd.Env, "GIT_CONFIG_VALUE_0=/usr/libexec/ags-hooks")] = "GIT_CONFIG_VALUE_0=" + filepath.Join(dir, "hooks")
+		cmd.Stdin, cmd.Stdout = in, out
+		e = cmd.Run()
+		listener.Close()
+		return errors.Join(e, <-done)
+	}
 }
