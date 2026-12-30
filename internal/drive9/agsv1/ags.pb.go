@@ -5625,6 +5625,150 @@ func (x *QueryOperationResultResponse) GetErrorCode() string {
 	return ""
 }
 
+type InitializeWorkspaceRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	ChangeId       string                 `protobuf:"bytes,1,opt,name=change_id,json=changeId,proto3" json:"change_id,omitempty"`
+	TenantId       string                 `protobuf:"bytes,2,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	FsId           string                 `protobuf:"bytes,3,opt,name=fs_id,json=fsId,proto3" json:"fs_id,omitempty"`
+	FsGeneration   int64                  `protobuf:"varint,4,opt,name=fs_generation,json=fsGeneration,proto3" json:"fs_generation,omitempty"`
+	InitGeneration int64                  `protobuf:"varint,5,opt,name=init_generation,json=initGeneration,proto3" json:"init_generation,omitempty"`
+	TombstoneOnly  bool                   `protobuf:"varint,6,opt,name=tombstone_only,json=tombstoneOnly,proto3" json:"tombstone_only,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *InitializeWorkspaceRequest) Reset() {
+	*x = InitializeWorkspaceRequest{}
+	mi := &file_ags_proto_msgTypes[67]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InitializeWorkspaceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InitializeWorkspaceRequest) ProtoMessage() {}
+
+func (x *InitializeWorkspaceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_ags_proto_msgTypes[67]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InitializeWorkspaceRequest.ProtoReflect.Descriptor instead.
+func (*InitializeWorkspaceRequest) Descriptor() ([]byte, []int) {
+	return file_ags_proto_rawDescGZIP(), []int{67}
+}
+
+func (x *InitializeWorkspaceRequest) GetChangeId() string {
+	if x != nil {
+		return x.ChangeId
+	}
+	return ""
+}
+
+func (x *InitializeWorkspaceRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *InitializeWorkspaceRequest) GetFsId() string {
+	if x != nil {
+		return x.FsId
+	}
+	return ""
+}
+
+func (x *InitializeWorkspaceRequest) GetFsGeneration() int64 {
+	if x != nil {
+		return x.FsGeneration
+	}
+	return 0
+}
+
+func (x *InitializeWorkspaceRequest) GetInitGeneration() int64 {
+	if x != nil {
+		return x.InitGeneration
+	}
+	return 0
+}
+
+func (x *InitializeWorkspaceRequest) GetTombstoneOnly() bool {
+	if x != nil {
+		return x.TombstoneOnly
+	}
+	return false
+}
+
+type InitializeWorkspaceResponse struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	MetaAuthEpoch  uint64                 `protobuf:"varint,1,opt,name=meta_auth_epoch,json=metaAuthEpoch,proto3" json:"meta_auth_epoch,omitempty"`
+	FsDeleted      bool                   `protobuf:"varint,2,opt,name=fs_deleted,json=fsDeleted,proto3" json:"fs_deleted,omitempty"`
+	InitGeneration int64                  `protobuf:"varint,3,opt,name=init_generation,json=initGeneration,proto3" json:"init_generation,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *InitializeWorkspaceResponse) Reset() {
+	*x = InitializeWorkspaceResponse{}
+	mi := &file_ags_proto_msgTypes[68]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InitializeWorkspaceResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InitializeWorkspaceResponse) ProtoMessage() {}
+
+func (x *InitializeWorkspaceResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_ags_proto_msgTypes[68]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InitializeWorkspaceResponse.ProtoReflect.Descriptor instead.
+func (*InitializeWorkspaceResponse) Descriptor() ([]byte, []int) {
+	return file_ags_proto_rawDescGZIP(), []int{68}
+}
+
+func (x *InitializeWorkspaceResponse) GetMetaAuthEpoch() uint64 {
+	if x != nil {
+		return x.MetaAuthEpoch
+	}
+	return 0
+}
+
+func (x *InitializeWorkspaceResponse) GetFsDeleted() bool {
+	if x != nil {
+		return x.FsDeleted
+	}
+	return false
+}
+
+func (x *InitializeWorkspaceResponse) GetInitGeneration() int64 {
+	if x != nil {
+		return x.InitGeneration
+	}
+	return 0
+}
+
 var File_ags_proto protoreflect.FileDescriptor
 
 const file_ags_proto_rawDesc = "" +
@@ -6041,7 +6185,19 @@ const file_ags_proto_rawDesc = "" +
 	"\aoutcome\x18\x01 \x01(\x0e2\x18.ags.v1.OperationOutcomeR\aoutcome\x12;\n" +
 	"\fref_statuses\x18\x02 \x03(\v2\x18.ags.v1.RefPublishStatusR\vrefStatuses\x12\x1d\n" +
 	"\n" +
-	"error_code\x18\x03 \x01(\tR\terrorCode*L\n" +
+	"error_code\x18\x03 \x01(\tR\terrorCode\"\xe0\x01\n" +
+	"\x1aInitializeWorkspaceRequest\x12\x1b\n" +
+	"\tchange_id\x18\x01 \x01(\tR\bchangeId\x12\x1b\n" +
+	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x13\n" +
+	"\x05fs_id\x18\x03 \x01(\tR\x04fsId\x12#\n" +
+	"\rfs_generation\x18\x04 \x01(\x03R\ffsGeneration\x12'\n" +
+	"\x0finit_generation\x18\x05 \x01(\x03R\x0einitGeneration\x12%\n" +
+	"\x0etombstone_only\x18\x06 \x01(\bR\rtombstoneOnly\"\x8d\x01\n" +
+	"\x1bInitializeWorkspaceResponse\x12&\n" +
+	"\x0fmeta_auth_epoch\x18\x01 \x01(\x04R\rmetaAuthEpoch\x12\x1d\n" +
+	"\n" +
+	"fs_deleted\x18\x02 \x01(\bR\tfsDeleted\x12'\n" +
+	"\x0finit_generation\x18\x03 \x01(\x03R\x0einitGeneration*L\n" +
 	"\x0fProtocolVersion\x12 \n" +
 	"\x1cPROTOCOL_VERSION_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13PROTOCOL_VERSION_V1\x10\x01*Y\n" +
@@ -6068,10 +6224,11 @@ const file_ags_proto_rawDesc = "" +
 	"\x16OPEN_FLAGS_UNSPECIFIED\x10\x00\x12\x0f\n" +
 	"\vOPEN_RDONLY\x10\x01\x12\x0f\n" +
 	"\vOPEN_WRONLY\x10\x02\x12\r\n" +
-	"\tOPEN_RDWR\x10\x032\xa1\x01\n" +
+	"\tOPEN_RDWR\x10\x032\x81\x02\n" +
 	"\n" +
 	"AGSGateway\x123\n" +
 	"\x06Handle\x12\x13.ags.v1.ServerFrame\x1a\x10.ags.v1.AGSFrame(\x010\x01\x12^\n" +
+	"\x13InitializeWorkspace\x12\".ags.v1.InitializeWorkspaceRequest\x1a#.ags.v1.InitializeWorkspaceResponse\x12^\n" +
 	"\x13CoordinateAuthEpoch\x12\".ags.v1.CoordinateAuthEpochRequest\x1a#.ags.v1.CoordinateAuthEpochResponse2\xad\x02\n" +
 	"\x10Drive9GitBackend\x12V\n" +
 	"\x15OpenBackgroundSession\x12\x1a.ags.v1.AGSBackgroundFrame\x1a\x1d.ags.v1.ServerBackgroundFrame(\x010\x01\x12^\n" +
@@ -6091,7 +6248,7 @@ func file_ags_proto_rawDescGZIP() []byte {
 }
 
 var file_ags_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_ags_proto_msgTypes = make([]protoimpl.MessageInfo, 69)
+var file_ags_proto_msgTypes = make([]protoimpl.MessageInfo, 71)
 var file_ags_proto_goTypes = []any{
 	(ProtocolVersion)(0),                 // 0: ags.v1.ProtocolVersion
 	(RepoSlot)(0),                        // 1: ags.v1.RepoSlot
@@ -6166,12 +6323,14 @@ var file_ags_proto_goTypes = []any{
 	(*CoordinateAuthEpochResponse)(nil),  // 70: ags.v1.CoordinateAuthEpochResponse
 	(*QueryOperationResultRequest)(nil),  // 71: ags.v1.QueryOperationResultRequest
 	(*QueryOperationResultResponse)(nil), // 72: ags.v1.QueryOperationResultResponse
-	nil,                                  // 73: ags.v1.HttpRequestMeta.HeadersEntry
-	nil,                                  // 74: ags.v1.HttpResponseHead.HeadersEntry
+	(*InitializeWorkspaceRequest)(nil),   // 73: ags.v1.InitializeWorkspaceRequest
+	(*InitializeWorkspaceResponse)(nil),  // 74: ags.v1.InitializeWorkspaceResponse
+	nil,                                  // 75: ags.v1.HttpRequestMeta.HeadersEntry
+	nil,                                  // 76: ags.v1.HttpResponseHead.HeadersEntry
 }
 var file_ags_proto_depIdxs = []int32{
-	73, // 0: ags.v1.HttpRequestMeta.headers:type_name -> ags.v1.HttpRequestMeta.HeadersEntry
-	74, // 1: ags.v1.HttpResponseHead.headers:type_name -> ags.v1.HttpResponseHead.HeadersEntry
+	75, // 0: ags.v1.HttpRequestMeta.headers:type_name -> ags.v1.HttpRequestMeta.HeadersEntry
+	76, // 1: ags.v1.HttpResponseHead.headers:type_name -> ags.v1.HttpResponseHead.HeadersEntry
 	15, // 2: ags.v1.FrozenPushIntent.refs:type_name -> ags.v1.ExpectedRefIntent
 	6,  // 3: ags.v1.SessionStart.scope:type_name -> ags.v1.WorkspaceScope
 	7,  // 4: ags.v1.SessionStart.principal:type_name -> ags.v1.VerifiedPrincipal
@@ -6260,17 +6419,19 @@ var file_ags_proto_depIdxs = []int32{
 	9,  // 87: ags.v1.HttpRequestMeta.HeadersEntry.value:type_name -> ags.v1.HeaderValues
 	9,  // 88: ags.v1.HttpResponseHead.HeadersEntry.value:type_name -> ags.v1.HeaderValues
 	24, // 89: ags.v1.AGSGateway.Handle:input_type -> ags.v1.ServerFrame
-	69, // 90: ags.v1.AGSGateway.CoordinateAuthEpoch:input_type -> ags.v1.CoordinateAuthEpochRequest
-	28, // 91: ags.v1.Drive9GitBackend.OpenBackgroundSession:input_type -> ags.v1.AGSBackgroundFrame
-	69, // 92: ags.v1.Drive9GitBackend.CoordinateAuthEpoch:input_type -> ags.v1.CoordinateAuthEpochRequest
-	71, // 93: ags.v1.Drive9GitBackend.QueryOperationResult:input_type -> ags.v1.QueryOperationResultRequest
-	25, // 94: ags.v1.AGSGateway.Handle:output_type -> ags.v1.AGSFrame
-	70, // 95: ags.v1.AGSGateway.CoordinateAuthEpoch:output_type -> ags.v1.CoordinateAuthEpochResponse
-	29, // 96: ags.v1.Drive9GitBackend.OpenBackgroundSession:output_type -> ags.v1.ServerBackgroundFrame
-	70, // 97: ags.v1.Drive9GitBackend.CoordinateAuthEpoch:output_type -> ags.v1.CoordinateAuthEpochResponse
-	72, // 98: ags.v1.Drive9GitBackend.QueryOperationResult:output_type -> ags.v1.QueryOperationResultResponse
-	94, // [94:99] is the sub-list for method output_type
-	89, // [89:94] is the sub-list for method input_type
+	73, // 90: ags.v1.AGSGateway.InitializeWorkspace:input_type -> ags.v1.InitializeWorkspaceRequest
+	69, // 91: ags.v1.AGSGateway.CoordinateAuthEpoch:input_type -> ags.v1.CoordinateAuthEpochRequest
+	28, // 92: ags.v1.Drive9GitBackend.OpenBackgroundSession:input_type -> ags.v1.AGSBackgroundFrame
+	69, // 93: ags.v1.Drive9GitBackend.CoordinateAuthEpoch:input_type -> ags.v1.CoordinateAuthEpochRequest
+	71, // 94: ags.v1.Drive9GitBackend.QueryOperationResult:input_type -> ags.v1.QueryOperationResultRequest
+	25, // 95: ags.v1.AGSGateway.Handle:output_type -> ags.v1.AGSFrame
+	74, // 96: ags.v1.AGSGateway.InitializeWorkspace:output_type -> ags.v1.InitializeWorkspaceResponse
+	70, // 97: ags.v1.AGSGateway.CoordinateAuthEpoch:output_type -> ags.v1.CoordinateAuthEpochResponse
+	29, // 98: ags.v1.Drive9GitBackend.OpenBackgroundSession:output_type -> ags.v1.ServerBackgroundFrame
+	70, // 99: ags.v1.Drive9GitBackend.CoordinateAuthEpoch:output_type -> ags.v1.CoordinateAuthEpochResponse
+	72, // 100: ags.v1.Drive9GitBackend.QueryOperationResult:output_type -> ags.v1.QueryOperationResultResponse
+	95, // [95:101] is the sub-list for method output_type
+	89, // [89:95] is the sub-list for method input_type
 	89, // [89:89] is the sub-list for extension type_name
 	89, // [89:89] is the sub-list for extension extendee
 	0,  // [0:89] is the sub-list for field type_name
@@ -6355,7 +6516,7 @@ func file_ags_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_ags_proto_rawDesc), len(file_ags_proto_rawDesc)),
 			NumEnums:      6,
-			NumMessages:   69,
+			NumMessages:   71,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

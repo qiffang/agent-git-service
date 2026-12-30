@@ -304,3 +304,36 @@ func TestSessionExpiryCap(t *testing.T) {
 		t.Fatal(expiry)
 	}
 }
+
+func (a *auth) Initialize(_ context.Context, r *pb.InitializeWorkspaceRequest) (*pb.InitializeWorkspaceResponse, error) {
+	return &pb.InitializeWorkspaceResponse{MetaAuthEpoch: 1, InitGeneration: r.InitGeneration, FsDeleted: r.TombstoneOnly}, nil
+}
+
+func TestInitializeBinding(t *testing.T) {
+	s, _, _, _ := setup(t, func(context.Context, *Operation) error { panic("handler") })
+	r := &pb.InitializeWorkspaceRequest{TenantId: "t", FsId: "ws", FsGeneration: 1, InitGeneration: 2, ChangeId: "init:1:2"}
+	for _, bad := range []string{"", "init:1:1", "init:01:2", "tombstone:x"} {
+		r.ChangeId = bad
+		if ValidInitialization(r) {
+			t.Fatal(bad)
+		}
+	}
+	r.ChangeId = "init:1:2"
+	ctx := signed(t.Context(), s, "init|init:1:2|t|ws|1|2|0")
+	if _, e := s.InitializeWorkspace(ctx, r); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.InitializeWorkspace(ctx, r); e == nil {
+		t.Fatal("replay")
+	}
+	r.ChangeId = "tombstone:op"
+	r.TombstoneOnly = true
+	for _, wrong := range []string{"init|tombstone:op|t|ws|1|2|0", "init|tombstone:op|t|ws|1|3|1", "epoch|tombstone:op|t|ws|1"} {
+		if _, e := s.InitializeWorkspace(signed(t.Context(), s, wrong), r); e == nil {
+			t.Fatal(wrong)
+		}
+	}
+	if out, e := s.InitializeWorkspace(signed(t.Context(), s, "init|tombstone:op|t|ws|1|2|1"), r); e != nil || !out.GetFsDeleted() {
+		t.Fatal(out, e)
+	}
+}

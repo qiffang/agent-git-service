@@ -9,7 +9,7 @@ CREATE TABLE ags_epoch_changes (
  tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
  change_id VARBINARY(255) NOT NULL, auth_epoch BIGINT NOT NULL,
  fs_deleted BOOLEAN NOT NULL, fs_generation BIGINT NOT NULL,
- requested_delete BOOLEAN NOT NULL,
+ requested_delete BOOLEAN NOT NULL, init_generation BIGINT NOT NULL,
  PRIMARY KEY (tenant_id,fs_id,change_id)
 );
 CREATE TABLE ags_sessions (
@@ -27,4 +27,20 @@ CREATE TABLE ags_subjects (
  subject_type VARBINARY(32) NOT NULL, subject_id VARBINARY(2048) NOT NULL,
  user_id BIGINT NOT NULL, fs_generation BIGINT NOT NULL,
  PRIMARY KEY (tenant_id,fs_id,subject_type,subject_id)
+);
+CREATE TABLE ags_initializations (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ fs_generation BIGINT NOT NULL, init_generation BIGINT NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id)
+);
+CREATE TABLE id_sequences (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ kind VARBINARY(32) NOT NULL, next_id BIGINT NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,kind)
+);
+CREATE TABLE outbox_wakeup (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ bucket TINYINT UNSIGNED NOT NULL, has_pending BOOLEAN NOT NULL, next_due BIGINT NOT NULL,
+ PRIMARY KEY (bucket,tenant_id,fs_id),
+ KEY due (bucket,has_pending,next_due,tenant_id,fs_id)
 );

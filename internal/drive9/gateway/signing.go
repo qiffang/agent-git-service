@@ -130,7 +130,7 @@ func (s *Server) authenticated(ctx context.Context, binding string) bool {
 	}
 	key := sha256.Sum256([]byte(nonce + "|" + binding))
 	window := &s.replay
-	if strings.HasPrefix(binding, "epoch|") {
+	if strings.HasPrefix(binding, "epoch|") || strings.HasPrefix(binding, "init|") {
 		window = &s.epochs
 	}
 	window.mu.Lock()

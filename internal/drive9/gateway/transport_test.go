@@ -262,6 +262,10 @@ func testDirections(t *testing.T, cfg Transport) {
 	if _, e = stream.Recv(); e != io.EOF {
 		t.Fatal(e)
 	}
+	seed, err := client.InitializeWorkspace(ctx, &pb.InitializeWorkspaceRequest{TenantId: "t", FsId: "ws", FsGeneration: 1, InitGeneration: 1, ChangeId: "init:1:1"}, grpc.PerRPCCredentials(verifier.credentials("init|init:1:1|t|ws|1|1|0")))
+	if err != nil || seed.GetMetaAuthEpoch() != 1 || seed.GetInitGeneration() != 1 {
+		t.Fatal(seed, err)
+	}
 	req := &pb.CoordinateAuthEpochRequest{TenantId: "t", FsId: "ws", FsGeneration: 1, ChangeId: "c", BumpMetaEpoch: true}
 	out, e := client.CoordinateAuthEpoch(ctx, req, grpc.PerRPCCredentials(verifier.credentials("epoch|c|t|ws|1")))
 	if e != nil || out.GetMetaAuthEpoch() != 10 {

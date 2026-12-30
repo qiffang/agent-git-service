@@ -10,6 +10,7 @@ option go_package = "github.com/ngaut/agent-git-service/internal/drive9/agsv1";
 // guarantees 1-to-1 request/capability pairing without client-routable IDs.
 service AGSGateway {
   rpc Handle(stream ServerFrame) returns (stream AGSFrame);
+  rpc InitializeWorkspace(InitializeWorkspaceRequest) returns (InitializeWorkspaceResponse);
   rpc CoordinateAuthEpoch(CoordinateAuthEpochRequest) returns (CoordinateAuthEpochResponse);
 }
 
@@ -600,4 +601,19 @@ message QueryOperationResultResponse {
   OperationOutcome outcome = 1;
   repeated RefPublishStatus ref_statuses = 2;
   string error_code = 3;
+}
+
+message InitializeWorkspaceRequest {
+  string change_id = 1;
+  string tenant_id = 2;
+  string fs_id = 3;
+  int64 fs_generation = 4;
+  int64 init_generation = 5;
+  bool tombstone_only = 6;
+}
+
+message InitializeWorkspaceResponse {
+  uint64 meta_auth_epoch = 1;
+  bool fs_deleted = 2;
+  int64 init_generation = 3;
 }

@@ -34,10 +34,14 @@ func TestTiDBAdmission(t *testing.T) {
 	defer cancel()
 	k := scope{"fixture-" + uuid.NewString(), "ws"}
 	sub := "test:subject"
-	for j := 0; j < 16; j++ {
-		if _, e = setup.ExecContext(ctx, "INSERT INTO perm_gates (tenant_id,fs_id,shard,auth_epoch,fs_deleted,fs_generation) VALUES (?,?,?,1,0,1)", k.tenant, k.fs, j); e != nil {
-			t.Fatal(e)
-		}
+	seed, e := Open(dsn)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer seed.Close()
+	initReq := &pb.InitializeWorkspaceRequest{TenantId: k.tenant, FsId: k.fs, FsGeneration: 1, InitGeneration: 1, ChangeId: "init:1:1"}
+	if out, err := seed.Initialize(ctx, initReq); err != nil || out.GetMetaAuthEpoch() != 1 || out.GetFsDeleted() {
+		t.Fatal(out, err)
 	}
 	if _, e = setup.ExecContext(ctx, "INSERT INTO ags_subjects (tenant_id,fs_id,subject_type,subject_id,user_id,fs_generation) VALUES (?,?,?,?,1,1)", k.tenant, k.fs, "credential_lineage", sub); e != nil {
 		t.Fatal(e)
@@ -49,6 +53,8 @@ func TestTiDBAdmission(t *testing.T) {
 			q    string
 			args []any
 		}{
+			{lockMarker, []any{k.tenant, fs}}, {lockSequence, []any{k.tenant, fs, "user"}}, {lockWake, []any{k.tenant, fs, bucketFor(scope{k.tenant, fs})}},
+			{moveMarker, []any{2, k.tenant, fs, 1}}, {tombReceipt, []any{k.tenant, fs, "tombstone:test"}},
 			{gate, []any{k.tenant, fs, 0}}, {lockGate, []any{k.tenant, fs, 0}}, {advance, []any{2, false, k.tenant, fs, 0}},
 			{mapping, []any{k.tenant, fs, "credential_lineage", sub, 1}},
 			{pinned, []any{k.tenant, fs, id, 1, "op", 1, "credential_lineage", sub, expiry, make([]byte, 32)}},
@@ -103,8 +109,30 @@ func TestTiDBAdmission(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	if out, err := seed.Initialize(ctx, initReq); err != nil || out.GetMetaAuthEpoch() != 2 || out.GetFsDeleted() {
+		t.Fatal(out, err)
+	}
 	if e := replicas[0].Check(ctx, req, 1); !errors.Is(e, gateway.ErrDenied) {
 		t.Fatal("old epoch", e)
+	}
+	tomb := &pb.InitializeWorkspaceRequest{TenantId: k.tenant, FsId: k.fs, FsGeneration: 1, InitGeneration: 1, TombstoneOnly: true, ChangeId: "tombstone:delete"}
+	for i, a := range replicas {
+		wg.Go(func() {
+			r := initReq
+			if i == 1 {
+				r = tomb
+			}
+			out, e := a.Initialize(ctx, r)
+			if e != nil || !(out.GetMetaAuthEpoch() == 3 && out.GetFsDeleted() || i == 0 && out.GetMetaAuthEpoch() == 2 && !out.GetFsDeleted()) {
+				t.Error(i, out, e)
+			}
+		})
+	}
+	wg.Wait()
+	for _, r := range []*pb.InitializeWorkspaceRequest{initReq, tomb} {
+		if out, e := seed.Initialize(ctx, r); e != nil || out.GetMetaAuthEpoch() != 3 || !out.GetFsDeleted() {
+			t.Fatal(out, e)
+		}
 	}
 }
 

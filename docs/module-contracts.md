@@ -298,8 +298,9 @@ the mapping key and revocation lifecycle. A new family requires a new mapping.
 ### internal/drive9/metadb
 
 This package implements admission and epoch storage for pre-provisioned
-workspaces. The deployment must install the offline schema, initialize all
-16 shards and provision subject mappings before admission. A missing mapping
+workspaces. The deployment must install the offline schema and provision subject
+mappings before admission. The control plane requests initialization
+separately from admission and alone decides when to activate the workspace. A missing mapping
 denies access. Owner enrollment and the membership and action Policy remain
 separate prerequisites. No other AGS business tables use this driver yet.
 
@@ -332,3 +333,20 @@ repository constraint and allowed actions. Checks compare it on the
 session primary key before invoking policy. This is a same-session
 consistency check. The digest neither authenticates the peer nor replaces
 current policy verification.
+
+InitializeWorkspace uses the epoch replay window and signs all six
+request fields in the init binding. Only this RPC seeds a workspace.
+Lock the 16 shard keys in order, then the event, repo and user sequences,
+business rows and finally the wakeup key. A new live workspace starts at
+epoch 1 with all counters at 1 and a dormant wakeup. A delete before
+initialization writes a marker, 16 tombstones and a deletion receipt.
+Neither case permits partial state. Missing live counters or a missing
+wakeup abort the transaction. Additional counter kinds need a migration.
+The bucket is FNV-1a 32 over tenant ID, a zero byte and FS ID modulo 64.
+
+Normal initialization IDs encode both generations. The marker fences
+older initialization attempts. A retry returns the current state including
+subsequent revocation or deletion. Tombstone IDs have separate receipts
+bound to the initialization generation. CoordinateAuthEpoch cannot seed
+rows or use either reserved prefix. Conflicting concurrent first inserts
+may fail and must be reconciled by retry with the original request.

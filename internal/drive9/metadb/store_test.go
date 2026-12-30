@@ -20,6 +20,8 @@ import (
 
 // Scripted driver exercises database/sql's prepare and transaction path.
 type fake struct {
+	fixture                                                                               *initRows
+	working                                                                               initRows
 	grant                                                                                 []byte
 	t                                                                                     *testing.T
 	prepares, execs, queries, locks, updates, records, claims, commits, rollbacks, checks int
@@ -37,11 +39,17 @@ func (f *fake) Prepare(string) (driver.Stmt, error) { panic("legacy prepare") }
 func (f *fake) Begin() (driver.Tx, error) { panic("legacy begin") }
 
 func (f *fake) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+	if f.fixture != nil {
+		f.working = *f.fixture
+	}
 	f.locks = 0
 	return f, nil
 }
 
 func (f *fake) Commit() error {
+	if f.fixture != nil {
+		*f.fixture = f.working
+	}
 	f.commits++
 	if f.fail == "lost" {
 		return io.EOF
@@ -78,6 +86,9 @@ func (s *stmt) Query([]driver.Value) (driver.Rows, error) { panic("legacy query"
 func (s *stmt) ExecContext(_ context.Context, args []driver.NamedValue) (driver.Result, error) {
 	f := s.f
 	f.execs++
+	if f.fixture != nil {
+		return f.apply(s.q, args)
+	}
 	switch s.q {
 	case advance:
 		if f.locks != 16 || args[4].Value != int64(f.updates) || args[0].Value != int64(8) {
@@ -127,6 +138,9 @@ func (r *row) Next(dst []driver.Value) error {
 func (s *stmt) QueryContext(_ context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	f := s.f
 	f.queries++
+	if f.fixture != nil && s.q != isolation {
+		return f.lookup(s.q, args)
+	}
 	r := &row{}
 	switch s.q {
 	case isolation:

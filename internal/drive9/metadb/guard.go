@@ -20,17 +20,26 @@ type scopeKey struct{}
 var errScope = errors.New("metadata scope rejected")
 
 // Only exact, reviewed single-table statements are admitted. All templates
-// use the first two parameters for K. The one UPDATE has two leading values.
+// use the first two parameters for K. UPDATE offsets match their SET lists.
 const (
-	isolation = "SELECT @@session.transaction_isolation, @@session.tidb_txn_mode"
-	gate      = "SELECT auth_epoch,fs_deleted,fs_generation FROM perm_gates WHERE tenant_id=? AND fs_id=? AND shard=?"
-	lockGate  = gate + " FOR UPDATE"
-	advance   = "UPDATE perm_gates SET auth_epoch=?,fs_deleted=? WHERE tenant_id=? AND fs_id=? AND shard=?"
-	change    = "SELECT auth_epoch,fs_deleted,fs_generation,requested_delete FROM ags_epoch_changes WHERE tenant_id=? AND fs_id=? AND change_id=?"
-	record    = "INSERT INTO ags_epoch_changes (tenant_id,fs_id,change_id,auth_epoch,fs_deleted,fs_generation,requested_delete) VALUES (?,?,?,?,?,?,?)"
-	claim     = "INSERT INTO ags_sessions (tenant_id,fs_id,session_id,fs_generation,op_id,expires_ms,user_id,auth_epoch,subject_type,subject_id,grant_digest) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
-	pinned    = "SELECT user_id FROM ags_sessions WHERE tenant_id=? AND fs_id=? AND session_id=? AND fs_generation=? AND op_id=? AND auth_epoch=? AND subject_type=? AND subject_id=? AND expires_ms=? AND grant_digest=?"
-	mapping   = "SELECT user_id FROM ags_subjects WHERE tenant_id=? AND fs_id=? AND subject_type=? AND subject_id=? AND fs_generation=?"
+	seedGate     = "INSERT INTO perm_gates (tenant_id,fs_id,shard,auth_epoch,fs_deleted,fs_generation) VALUES (?,?,?,?,?,?)"
+	lockMarker   = "SELECT fs_generation,init_generation FROM ags_initializations WHERE tenant_id=? AND fs_id=? FOR UPDATE"
+	seedMarker   = "INSERT INTO ags_initializations (tenant_id,fs_id,fs_generation,init_generation) VALUES (?,?,?,?)"
+	moveMarker   = "UPDATE ags_initializations SET init_generation=? WHERE tenant_id=? AND fs_id=? AND fs_generation=?"
+	lockSequence = "SELECT next_id FROM id_sequences WHERE tenant_id=? AND fs_id=? AND kind=? FOR UPDATE"
+	seedSequence = "INSERT INTO id_sequences (tenant_id,fs_id,kind,next_id) VALUES (?,?,?,?)"
+	lockWake     = "SELECT has_pending FROM outbox_wakeup WHERE tenant_id=? AND fs_id=? AND bucket=? FOR UPDATE"
+	seedWake     = "INSERT INTO outbox_wakeup (tenant_id,fs_id,bucket,has_pending,next_due) VALUES (?,?,?,?,?)"
+	tombReceipt  = "SELECT auth_epoch,fs_deleted,fs_generation,requested_delete,init_generation FROM ags_epoch_changes WHERE tenant_id=? AND fs_id=? AND change_id=?"
+	isolation    = "SELECT @@session.transaction_isolation, @@session.tidb_txn_mode"
+	gate         = "SELECT auth_epoch,fs_deleted,fs_generation FROM perm_gates WHERE tenant_id=? AND fs_id=? AND shard=?"
+	lockGate     = gate + " FOR UPDATE"
+	advance      = "UPDATE perm_gates SET auth_epoch=?,fs_deleted=? WHERE tenant_id=? AND fs_id=? AND shard=?"
+	change       = "SELECT auth_epoch,fs_deleted,fs_generation,requested_delete FROM ags_epoch_changes WHERE tenant_id=? AND fs_id=? AND change_id=?"
+	record       = "INSERT INTO ags_epoch_changes (tenant_id,fs_id,change_id,auth_epoch,fs_deleted,fs_generation,requested_delete,init_generation) VALUES (?,?,?,?,?,?,?,?)"
+	claim        = "INSERT INTO ags_sessions (tenant_id,fs_id,session_id,fs_generation,op_id,expires_ms,user_id,auth_epoch,subject_type,subject_id,grant_digest) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+	pinned       = "SELECT user_id FROM ags_sessions WHERE tenant_id=? AND fs_id=? AND session_id=? AND fs_generation=? AND op_id=? AND auth_epoch=? AND subject_type=? AND subject_id=? AND expires_ms=? AND grant_digest=?"
+	mapping      = "SELECT user_id FROM ags_subjects WHERE tenant_id=? AND fs_id=? AND subject_type=? AND subject_id=? AND fs_generation=?"
 )
 
 func singleTable(refs *ast.TableRefsClause) bool {
@@ -68,6 +77,16 @@ func keys(e ast.ExprNode) ([]string, bool) {
 	return []string{col.Name.Name.O}, true
 }
 
+func updateOffset(q string) int {
+	switch q {
+	case advance:
+		return 2
+	case moveMarker:
+		return 1
+	}
+	return 0
+}
+
 func audit(q string) error {
 	if q == isolation {
 		return nil
@@ -91,7 +110,7 @@ func audit(q string) error {
 		}
 		names, ok = keys(n.Where)
 	case *ast.UpdateStmt:
-		if !singleTable(n.TableRefs) || n.MultipleTable || n.With != nil || n.Order != nil || n.Limit != nil || len(n.List) != 2 {
+		if !singleTable(n.TableRefs) || n.MultipleTable || n.With != nil || n.Order != nil || n.Limit != nil || len(n.List) != updateOffset(q) {
 			return errScope
 		}
 		for _, a := range n.List {
@@ -209,7 +228,7 @@ func (c *connection) PrepareContext(ctx context.Context, q string) (driver.Stmt,
 		return nil, errScope
 	}
 	switch q {
-	case isolation, gate, lockGate, advance, change, record, claim, pinned, mapping:
+	case seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt, isolation, gate, lockGate, advance, change, record, claim, pinned, mapping:
 	default:
 		return nil, errScope
 	}
@@ -239,16 +258,13 @@ func (s *statement) Query([]driver.Value) (driver.Rows, error) { return nil, err
 
 func (s *statement) valid(ctx context.Context, args []driver.NamedValue, write bool) bool {
 	k, ok := ctx.Value(scopeKey{}).(scope)
-	if !ok || s.tx.conn.active != s.tx || s.tx.k != k || len(args) != s.NumInput() || write != (s.q == advance || s.q == record || s.q == claim) {
+	if !ok || s.tx.conn.active != s.tx || s.tx.k != k || len(args) != s.NumInput() || write != (updateOffset(s.q) > 0 || s.q == seedMarker || s.q == seedSequence || s.q == seedWake || s.q == seedGate || s.q == record || s.q == claim) {
 		return false
 	}
 	if s.q == isolation {
 		return true
 	}
-	i := 0
-	if s.q == advance {
-		i = 2
-	}
+	i := updateOffset(s.q)
 	return args[i].Value == k.tenant && args[i+1].Value == k.fs
 }
 

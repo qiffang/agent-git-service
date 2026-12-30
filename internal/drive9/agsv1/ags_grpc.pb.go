@@ -20,6 +20,7 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	AGSGateway_Handle_FullMethodName              = "/ags.v1.AGSGateway/Handle"
+	AGSGateway_InitializeWorkspace_FullMethodName = "/ags.v1.AGSGateway/InitializeWorkspace"
 	AGSGateway_CoordinateAuthEpoch_FullMethodName = "/ags.v1.AGSGateway/CoordinateAuthEpoch"
 )
 
@@ -33,6 +34,7 @@ const (
 // guarantees 1-to-1 request/capability pairing without client-routable IDs.
 type AGSGatewayClient interface {
 	Handle(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[ServerFrame, AGSFrame], error)
+	InitializeWorkspace(ctx context.Context, in *InitializeWorkspaceRequest, opts ...grpc.CallOption) (*InitializeWorkspaceResponse, error)
 	CoordinateAuthEpoch(ctx context.Context, in *CoordinateAuthEpochRequest, opts ...grpc.CallOption) (*CoordinateAuthEpochResponse, error)
 }
 
@@ -57,6 +59,16 @@ func (c *aGSGatewayClient) Handle(ctx context.Context, opts ...grpc.CallOption) 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AGSGateway_HandleClient = grpc.BidiStreamingClient[ServerFrame, AGSFrame]
 
+func (c *aGSGatewayClient) InitializeWorkspace(ctx context.Context, in *InitializeWorkspaceRequest, opts ...grpc.CallOption) (*InitializeWorkspaceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InitializeWorkspaceResponse)
+	err := c.cc.Invoke(ctx, AGSGateway_InitializeWorkspace_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *aGSGatewayClient) CoordinateAuthEpoch(ctx context.Context, in *CoordinateAuthEpochRequest, opts ...grpc.CallOption) (*CoordinateAuthEpochResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(CoordinateAuthEpochResponse)
@@ -77,6 +89,7 @@ func (c *aGSGatewayClient) CoordinateAuthEpoch(ctx context.Context, in *Coordina
 // guarantees 1-to-1 request/capability pairing without client-routable IDs.
 type AGSGatewayServer interface {
 	Handle(grpc.BidiStreamingServer[ServerFrame, AGSFrame]) error
+	InitializeWorkspace(context.Context, *InitializeWorkspaceRequest) (*InitializeWorkspaceResponse, error)
 	CoordinateAuthEpoch(context.Context, *CoordinateAuthEpochRequest) (*CoordinateAuthEpochResponse, error)
 	mustEmbedUnimplementedAGSGatewayServer()
 }
@@ -90,6 +103,9 @@ type UnimplementedAGSGatewayServer struct{}
 
 func (UnimplementedAGSGatewayServer) Handle(grpc.BidiStreamingServer[ServerFrame, AGSFrame]) error {
 	return status.Error(codes.Unimplemented, "method Handle not implemented")
+}
+func (UnimplementedAGSGatewayServer) InitializeWorkspace(context.Context, *InitializeWorkspaceRequest) (*InitializeWorkspaceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method InitializeWorkspace not implemented")
 }
 func (UnimplementedAGSGatewayServer) CoordinateAuthEpoch(context.Context, *CoordinateAuthEpochRequest) (*CoordinateAuthEpochResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CoordinateAuthEpoch not implemented")
@@ -122,6 +138,24 @@ func _AGSGateway_Handle_Handler(srv interface{}, stream grpc.ServerStream) error
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type AGSGateway_HandleServer = grpc.BidiStreamingServer[ServerFrame, AGSFrame]
 
+func _AGSGateway_InitializeWorkspace_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InitializeWorkspaceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AGSGatewayServer).InitializeWorkspace(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AGSGateway_InitializeWorkspace_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AGSGatewayServer).InitializeWorkspace(ctx, req.(*InitializeWorkspaceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _AGSGateway_CoordinateAuthEpoch_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CoordinateAuthEpochRequest)
 	if err := dec(in); err != nil {
@@ -147,6 +181,10 @@ var AGSGateway_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "ags.v1.AGSGateway",
 	HandlerType: (*AGSGatewayServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "InitializeWorkspace",
+			Handler:    _AGSGateway_InitializeWorkspace_Handler,
+		},
 		{
 			MethodName: "CoordinateAuthEpoch",
 			Handler:    _AGSGateway_CoordinateAuthEpoch_Handler,

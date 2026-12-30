@@ -98,7 +98,7 @@ func exactlyOne(result sql.Result, e error) error {
 // Bump serializes changes on the same pre-provisioned shards as admission.
 // A lost commit acknowledgement is reconciled with the same change ID.
 func (s *Store) Bump(ctx context.Context, b *pb.CoordinateAuthEpochRequest) (*pb.CoordinateAuthEpochResponse, error) {
-	if b == nil || b.TenantId == "" || b.FsId == "" || len(b.TenantId) > 255 || len(b.FsId) > 255 || !b.BumpMetaEpoch || b.BumpDataEpoch || b.FsGeneration < 1 || b.ChangeId == "" || len(b.ChangeId) > 255 {
+	if b == nil || strings.HasPrefix(b.ChangeId, "init:") || strings.HasPrefix(b.ChangeId, "tombstone:") || b.TenantId == "" || b.FsId == "" || len(b.TenantId) > 255 || len(b.FsId) > 255 || !b.BumpMetaEpoch || b.BumpDataEpoch || b.FsGeneration < 1 || b.ChangeId == "" || len(b.ChangeId) > 255 {
 		return nil, errState
 	}
 	k := scope{b.TenantId, b.FsId}
@@ -137,7 +137,7 @@ func (s *Store) Bump(ctx context.Context, b *pb.CoordinateAuthEpochRequest) (*pb
 				return e
 			}
 		}
-		return exactlyOne(tx.ExecContext(ctx, record, k.tenant, k.fs, b.ChangeId, final.epoch, final.deleted, final.generation, b.MarkFsDeleted))
+		return exactlyOne(tx.ExecContext(ctx, record, k.tenant, k.fs, b.ChangeId, final.epoch, final.deleted, final.generation, b.MarkFsDeleted, 0))
 	})
 	if err != nil {
 		return nil, err
