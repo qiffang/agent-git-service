@@ -462,3 +462,10 @@ requires the gateway dirty-handle and failure checks.
 The adapter uses handle-only Stat for open files, including unlinked
 files. A missing or changed stream-local identity, unexpected kind or
 negative size fails the callback. Never retry these errors by path.
+
+To check compatibility against a trusted Drive9 checkout, run
+`DRIVE9_FS_CHECKOUT=/absolute/path/to/fs go test -count=1 -race ./internal/drive9/gateway -run TestDrive9Peer`.
+The peer runs as a separate Go process with that checkout's module and
+uses its receive-pack parser, signer and gRPC client. The test exercises
+a deletion command without a pack on loopback. Admission, repository
+binding and stat replies are fixtures. It performs no publication or SQL.
