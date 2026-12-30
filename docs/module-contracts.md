@@ -376,3 +376,14 @@ permission by itself. The separate action policy runs after identity
 enrollment and may reject the action without removing the identity.
 Drive9 remains responsible for current credential and workspace status.
 No production enrollment policy or API listener is enabled here.
+
+### Smart HTTP CGI bridge
+
+After authorization and repository binding, CGIEnvironment builds a fresh
+environment for git-http-backend in the private group. Supply the measured
+decompressed length, including for chunked input. Server must preserve the
+single matching POST Content-Type and optional Git-Protocol version header.
+ForwardCGI accepts up to 8192 bytes of CGI headers, rebuilds a successful
+Git response and streams the body. On failure abort the transport. Only
+the caller can send final EOF after checking process exit and the receive
+gate result. These helpers do not launch a process or create a mount.
