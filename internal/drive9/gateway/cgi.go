@@ -74,7 +74,7 @@ func (op *Operation) CGIEnvironment(length int64) ([]string, error) {
 			return nil, ErrProtocol
 		}
 		for i := 0; i < len(protocol); i++ {
-			if protocol[i] < 0x20 || protocol[i] == 0x7f {
+			if protocol[i] < 0x20 || protocol[i] >= 0x7f {
 				return nil, ErrProtocol
 			}
 		}

@@ -19,6 +19,43 @@ type RepositoryPolicy interface {
 	ResolveRepository(context.Context, *pb.SessionStart, uint64, pb.RepoSlot) (*pb.BindRepoRequest, error)
 }
 
+const createPrefix = "create:"
+
+func parentID(id string) bool {
+	return clean(id) && len(id) <= 255 && !strings.HasPrefix(id, createPrefix)
+}
+
+// CreationID is the only bind sub-operation. Reserve and recover with
+// exactly this key, separately from any reference publication.
+func CreationID(parent string) (string, error) {
+	if !parentID(parent) || len(parent) > 255-len(createPrefix) {
+		return "", ErrProtocol
+	}
+	return createPrefix + parent, nil
+}
+
+func bindID(parent string, req *pb.BindRepoRequest) error {
+	if !parentID(parent) {
+		return ErrProtocol
+	}
+	expected := parent
+	if req.CreateIfMissing {
+		if req.Slot != pb.RepoSlot_REPO_SLOT_PRIMARY || req.Mode != pb.AccessMode_ACCESS_MODE_READ_WRITE {
+			return ErrProtocol
+		}
+		var e error
+		expected, e = CreationID(parent)
+		if e != nil {
+			return e
+		}
+	}
+	if req.OpId != "" && req.OpId != expected {
+		return os.ErrPermission
+	}
+	req.OpId = expected
+	return nil
+}
+
 func (op *Operation) bind(ctx context.Context, policy RepositoryPolicy, slot pb.RepoSlot) (*repository, string, error) {
 	if policy == nil {
 		return nil, "", ErrProtocol
@@ -34,8 +71,8 @@ func (op *Operation) bind(ctx context.Context, policy RepositoryPolicy, slot pb.
 		return nil, "", os.ErrPermission
 	}
 	req = proto.Clone(req).(*pb.BindRepoRequest)
-	if req.OpId == "" {
-		req.OpId = op.start.OpId
+	if err := bindID(op.start.OpId, req); err != nil {
+		return nil, "", err
 	}
 	if !validPart(req.Space) || !validPart(req.RepoName) || !clean(req.RepoId) {
 		return nil, "", os.ErrPermission
@@ -46,7 +83,7 @@ func (op *Operation) bind(ctx context.Context, policy RepositoryPolicy, slot pb.
 	if write {
 		action = "write"
 	}
-	if req.Space != p.Space || p.ScopedRepoName != "" && p.ScopedRepoName != req.RepoName || !slices.Contains(p.AllowedActions, "read") || !slices.Contains(p.AllowedActions, action) || write && p.WorkspaceReadOnly || req.CreateIfMissing && !slices.Contains(p.AllowedActions, "create") || req.OpId != "" && req.OpId != op.start.OpId {
+	if req.Space != p.Space || p.ScopedRepoName != "" && p.ScopedRepoName != req.RepoName || !slices.Contains(p.AllowedActions, "read") || !slices.Contains(p.AllowedActions, action) || write && p.WorkspaceReadOnly || req.CreateIfMissing && !slices.Contains(p.AllowedActions, "create") {
 		return nil, "", os.ErrPermission
 	}
 	repo, e := op.mux.bind(ctx, req)

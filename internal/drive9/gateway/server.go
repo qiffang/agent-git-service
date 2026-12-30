@@ -75,7 +75,7 @@ func (s *Server) CoordinateAuthEpoch(ctx context.Context, b *pb.CoordinateAuthEp
 func valid(start *pb.SessionStart) bool {
 	k := start.GetScope()
 	p := start.GetPrincipal()
-	if start.GetProtocolVersion() != 1 || k == nil || p == nil || !clean(k.FsId) || !clean(k.TenantId) || k.FsGeneration < 1 || k.DataAuthEpoch == 0 || !clean(start.OpId) || !clean(p.SubjectId) || !clean(p.SubjectType) || !clean(p.Space) || !validLimits(start.HttpRequest, start.Limits) || !clean(start.HttpRequest.Method) || !strings.HasPrefix(start.HttpRequest.Path, "/") || !clean(start.HttpRequest.Path) {
+	if start.GetProtocolVersion() != 1 || k == nil || p == nil || !clean(k.FsId) || !clean(k.TenantId) || k.FsGeneration < 1 || k.DataAuthEpoch == 0 || !parentID(start.OpId) || !clean(p.SubjectId) || !clean(p.SubjectType) || !clean(p.Space) || !validLimits(start.HttpRequest, start.Limits) || !clean(start.HttpRequest.Method) || !strings.HasPrefix(start.HttpRequest.Path, "/") || !clean(start.HttpRequest.Path) {
 		return false
 	}
 	_, e := hex.DecodeString(start.SessionId)

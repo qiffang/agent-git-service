@@ -17,6 +17,7 @@ type recoveryFixture struct {
 	t           *testing.T
 	err, denied error
 	calls       int
+	creation    bool
 	out         *pb.QueryOperationResultResponse
 }
 
@@ -28,9 +29,13 @@ func (f *recoveryFixture) QueryOperationResult(ctx context.Context, q *pb.QueryO
 	if md, _ := metadata.FromOutgoingContext(ctx); len(md) > 0 {
 		f.t.Error("outgoing metadata inherited")
 	}
+	id := "o"
+	if f.creation {
+		id = "create:o"
+	}
 	cred := opts[0].(grpc.PerRPCCredsCallOption).Creds
 	md, e := cred.GetRequestMetadata(ctx)
-	if cred.RequireTransportSecurity() || len(md) != 4 || md["authorization"] != "" || e != nil || md["x-drive9-ags-binding"] != "result|o|t|ws|2" || q.OpId != "o" || q.FsGeneration != 2 {
+	if cred.RequireTransportSecurity() || len(md) != 4 || md["authorization"] != "" || e != nil || md["x-drive9-ags-binding"] != "result|"+id+"|t|ws|2" || q.OpId != id || q.FsGeneration != 2 {
 		f.t.Error("binding")
 	}
 	return f.out, f.err
@@ -100,11 +105,13 @@ func TestRecoverCreation(t *testing.T) {
 		aborted   = pb.OperationOutcome_OPERATION_OUTCOME_ABORTED
 		unknown   = pb.OperationOutcome_OPERATION_OUTCOME_UNKNOWN
 	)
-	for _, tc := range []string{"commit", "abort", "denied", "cancel", "bad scope", "unavailable", "nil", "error code", "ref statuses", "unknown", "unspecified"} {
+	for _, tc := range []string{"commit", "abort", "denied", "cancel", "bad scope", "parent", "nested", "unavailable", "nil", "error code", "ref statuses", "unknown", "unspecified"} {
 		t.Run(tc, func(t *testing.T) {
 			s, _, _, _ := setup(t, func(context.Context, *Operation) error { return nil })
 			f := &recoveryFixture{t: t, out: &pb.QueryOperationResultResponse{Outcome: committed}}
+			f.creation = true
 			q, _, _ := f.PendingPublication(t.Context())
+			q.OpId = "create:o"
 			ctx, cancel := context.WithCancel(metadata.AppendToOutgoingContext(t.Context(), "untrusted", "x"))
 			defer cancel()
 			want, calls := unknown, 1
@@ -119,6 +126,12 @@ func TestRecoverCreation(t *testing.T) {
 				calls = 0
 			case "cancel":
 				cancel()
+				calls = 0
+			case "parent":
+				q.OpId = "o"
+				calls = 0
+			case "nested":
+				q.OpId = "create:create:o"
 				calls = 0
 			case "bad scope":
 				q.FsGeneration = 0

@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/receive"
@@ -25,7 +26,7 @@ func (s *Server) Recover(ctx context.Context, source RecoverySource, client pb.D
 		return nil, receive.ErrUnknown
 	}
 	req, i, e := source.PendingPublication(ctx)
-	if e != nil || len(i.Updates) == 0 || len(i.Updates) > 4096 {
+	if e != nil || !parentID(req.GetOpId()) || len(i.Updates) == 0 || len(i.Updates) > 4096 {
 		return nil, receive.ErrUnknown
 	}
 	result, e := s.queryResult(ctx, req, client)
@@ -58,7 +59,7 @@ func (s *Server) RecoverCreation(ctx context.Context, source CreationSource, cli
 		return unknown, receive.ErrUnknown
 	}
 	req, e := source.PendingCreation(ctx)
-	if e != nil {
+	if e != nil || !strings.HasPrefix(req.GetOpId(), createPrefix) || !parentID(strings.TrimPrefix(req.GetOpId(), createPrefix)) || len(req.OpId) > 255 {
 		return unknown, receive.ErrUnknown
 	}
 	result, e := s.queryResult(ctx, req, client)

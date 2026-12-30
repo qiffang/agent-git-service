@@ -167,7 +167,7 @@ func TestCGIProtocolParameters(t *testing.T) {
 	if _, e := op.CGIEnvironment(0); e != ErrProtocol {
 		t.Fatal(e)
 	}
-	for _, values := range [][]string{nil, {""}, {"version=2", "version=1"}, {"x\x00"}, {"x\t"}, {"x\r"}, {"x\n"}, {"x\x7f"}, {strings.Repeat("a", 8193)}} {
+	for _, values := range [][]string{nil, {""}, {"version=2", "version=1"}, {"x\x00"}, {"x\t"}, {"x\r"}, {"x\n"}, {"x\x7f"}, {"é"}, {strings.Repeat("a", 8193)}} {
 		st.HttpRequest.Headers = map[string]*pb.HeaderValues{"Git-Protocol": {Values: values}}
 		if _, e := op.CGIEnvironment(0); e != ErrProtocol {
 			t.Fatal(e)

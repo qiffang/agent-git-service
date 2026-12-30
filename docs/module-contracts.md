@@ -258,7 +258,7 @@ business-level reconsideration. Never reissue PublishRefs during recovery.
 
 Authority returns ErrDenied for explicit denials. Unavailable dependencies
 and internal timeouts yield 503 during admission. Parent cancellation stops
-the RPC. Bind distinct repository IDs in ascending byte order. Closing a
+the RPC. Bind distinct repository IDs in strictly increasing positive decimal order without leading zeros. Closing a
 session with an in-flight request aborts the transport. SessionFinish requires
 all bound repositories closed, no dirty handles and no unresolved writes.
 
@@ -383,7 +383,7 @@ After authorization and repository binding, CGIEnvironment builds a fresh
 environment for git-http-backend in the private group. Supply the measured
 decompressed length, including for chunked input. Server must preserve the
 single matching POST Content-Type and optional single Git-Protocol header.
-Forward up to 8192 bytes of Git extra parameters without control characters.
+Forward up to 8192 bytes of Git extra parameters of printable ASCII.
 ForwardCGI excludes receive-pack POST entirely. Push status requires a
 separate path that checks durable publication before sending any packet.
 Discovery and upload-pack accept up to 8192 bytes of CGI headers, rebuild a successful
@@ -391,7 +391,10 @@ Git response and stream the body. On failure abort the transport. Only
 the caller can send final EOF after checking process exit and the receive
 gate result. These helpers do not launch a process or create a mount.
 
-RecoverCreation uses the original authorized pending creation operation
+Reserve create: for creation only. Ordinary parent IDs are at most 255 bytes,
+creation parents at most 248. A writable primary creation bind derives
+create:<parent> and rejects all other explicit IDs. Ref publication and
+ordinary binds retain the parent ID. RecoverCreation uses the original authorized pending creation operation
 and the configured regional backend. Only a confirmed commit without ref
 statuses permits marking the same reservation ready. On confirmed abort,
 retain the ID for a new authorized attempt. Keep the reservation pending

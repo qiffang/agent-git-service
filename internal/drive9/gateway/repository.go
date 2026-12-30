@@ -33,6 +33,19 @@ type repository struct {
 
 var _ gitstore.RepositoryStream = (*repository)(nil)
 
+// Canonical decimal IDs sort numerically by digit count, then bytes.
+func nextRepoID(last, id string) bool {
+	if len(id) == 0 || id[0] == '0' {
+		return false
+	}
+	for i := range len(id) {
+		if id[i] < '0' || id[i] > '9' {
+			return false
+		}
+	}
+	return len(id) > len(last) || len(id) == len(last) && id > last
+}
+
 func (m *mux) bind(ctx context.Context, req *pb.BindRepoRequest) (*repository, error) {
 	if req == nil || req.RepoId == "" || req.Space == "" || req.RepoName == "" || req.ReqSeq != 0 {
 		return nil, ErrProtocol
@@ -52,7 +65,7 @@ func (m *mux) bind(ctx context.Context, req *pb.BindRepoRequest) (*repository, e
 	}
 	m.bindMu.Lock()
 	defer m.bindMu.Unlock()
-	if m.ending || m.bound[req.Slot] != nil || req.RepoId <= m.lastID {
+	if m.ending || m.bound[req.Slot] != nil || !nextRepoID(m.lastID, req.RepoId) {
 		return nil, ErrProtocol
 	}
 	m.lastID = req.RepoId

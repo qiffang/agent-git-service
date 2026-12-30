@@ -16,7 +16,7 @@ import (
 type policy struct{ name string }
 
 func (p policy) ResolveRepository(_ context.Context, _ *pb.SessionStart, _ uint64, slot pb.RepoSlot) (*pb.BindRepoRequest, error) {
-	return &pb.BindRepoRequest{Slot: slot, Space: "space", RepoId: "repo-id", RepoName: p.name, Mode: pb.AccessMode_ACCESS_MODE_READ_WRITE}, nil
+	return &pb.BindRepoRequest{Slot: slot, Space: "space", RepoId: "2", RepoName: p.name, Mode: pb.AccessMode_ACCESS_MODE_READ_WRITE}, nil
 }
 
 func (w *wire) next(t *testing.T) *pb.AGSFrame {
@@ -36,7 +36,7 @@ func (w *wire) next(t *testing.T) *pb.AGSFrame {
 func (w *wire) bindReply(t *testing.T, slot pb.RepoSlot) {
 	t.Helper()
 	b := w.next(t).GetBindRepo()
-	if b.GetReqSeq() != 1 || b.GetSlot() != 1 || b.GetRepoId() != "repo-id" {
+	if b.GetReqSeq() != 1 || b.GetSlot() != 1 || b.GetRepoId() != "2" {
 		t.Fatal(b)
 	}
 	w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_BindRepoResponse{BindRepoResponse: &pb.BindRepoResponse{ReqSeq: 1, Slot: slot, WriteGeneration: 3, RootAttr: &pb.FileAttr{LocalNodeId: "root", Kind: pb.NodeKind_NODE_KIND_DIR}}}}
@@ -358,5 +358,30 @@ func TestRepoSessionCloseWhileHeadBlocked(t *testing.T) {
 	}
 	if e := <-done; e == nil || w.ctx.Err() != nil || len(w.out) != 0 {
 		t.Fatal(e, w.ctx.Err())
+	}
+}
+
+func TestBindID(t *testing.T) {
+	for _, tc := range []struct {
+		parent, id, want string
+		create           bool
+	}{
+		{"o", "", "o", false}, {"o", "o", "o", false}, {"o", "create:o", "", false},
+		{"o", "", "create:o", true}, {"o", "create:o", "create:o", true}, {"o", "o", "", true}, {"o", "create:x", "", true},
+		{"create:o", "", "", true}, {strings.Repeat("x", 248), "", "create:" + strings.Repeat("x", 248), true},
+		{strings.Repeat("x", 249), "", "", true}, {strings.Repeat("x", 256), "", "", false},
+	} {
+		q := &pb.BindRepoRequest{Slot: 1, Mode: pb.AccessMode_ACCESS_MODE_READ_WRITE, OpId: tc.id, CreateIfMissing: tc.create}
+		if e := bindID(tc.parent, q); (e == nil) != (tc.want != "") || e == nil && q.OpId != tc.want {
+			t.Fatal(tc, e)
+		}
+	}
+	for _, q := range []*pb.BindRepoRequest{{Slot: 2, Mode: pb.AccessMode_ACCESS_MODE_READ_WRITE, CreateIfMissing: true}, {Slot: 1, Mode: pb.AccessMode_ACCESS_MODE_READ_ONLY, CreateIfMissing: true}} {
+		if bindID("o", q) == nil {
+			t.Fatal(q)
+		}
+	}
+	if nextRepoID("10", "2") || !nextRepoID("2", "10") || nextRepoID("10", "10") {
+		t.Fatal("numeric order")
 	}
 }
