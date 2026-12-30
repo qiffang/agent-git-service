@@ -368,8 +368,8 @@ func TestBindID(t *testing.T) {
 	}{
 		{"o", "", "o", false}, {"o", "o", "o", false}, {"o", "create:o", "", false},
 		{"o", "", "create:o", true}, {"o", "create:o", "create:o", true}, {"o", "o", "", true}, {"o", "create:x", "", true},
-		{"create:o", "", "", true}, {strings.Repeat("x", 248), "", "create:" + strings.Repeat("x", 248), true},
-		{strings.Repeat("x", 249), "", "", true}, {strings.Repeat("x", 256), "", "", false},
+		{"create:o", "", "", true}, {strings.Repeat("x", 120), "", "create:" + strings.Repeat("x", 120), true},
+		{strings.Repeat("x", 121), "", "", true}, {strings.Repeat("x", 121), "", "", false},
 	} {
 		q := &pb.BindRepoRequest{Slot: 1, Mode: pb.AccessMode_ACCESS_MODE_READ_WRITE, OpId: tc.id, CreateIfMissing: tc.create}
 		if e := bindID(tc.parent, q); (e == nil) != (tc.want != "") || e == nil && q.OpId != tc.want {
@@ -381,7 +381,7 @@ func TestBindID(t *testing.T) {
 			t.Fatal(q)
 		}
 	}
-	if nextRepoID("10", "2") || !nextRepoID("2", "10") || nextRepoID("10", "10") {
-		t.Fatal("numeric order")
+	if !nextRepoID("10", "2") || nextRepoID("2", "10") || nextRepoID("10", "10") {
+		t.Fatal("byte order")
 	}
 }

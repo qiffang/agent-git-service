@@ -22,13 +22,13 @@ type RepositoryPolicy interface {
 const createPrefix = "create:"
 
 func parentID(id string) bool {
-	return clean(id) && len(id) <= 255 && !strings.HasPrefix(id, createPrefix)
+	return clean(id) && len(id) <= 120 && !strings.HasPrefix(id, createPrefix)
 }
 
 // CreationID is the only bind sub-operation. Reserve and recover with
 // exactly this key, separately from any reference publication.
 func CreationID(parent string) (string, error) {
-	if !parentID(parent) || len(parent) > 255-len(createPrefix) {
+	if !parentID(parent) {
 		return "", ErrProtocol
 	}
 	return createPrefix + parent, nil

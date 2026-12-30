@@ -258,7 +258,7 @@ business-level reconsideration. Never reissue PublishRefs during recovery.
 
 Authority returns ErrDenied for explicit denials. Unavailable dependencies
 and internal timeouts yield 503 during admission. Parent cancellation stops
-the RPC. Bind distinct repository IDs in strictly increasing positive decimal order without leading zeros. Closing a
+the RPC. Bind distinct repository IDs in strict ASCII byte order using canonical positive decimal strings. Closing a
 session with an in-flight request aborts the transport. SessionFinish requires
 all bound repositories closed, no dirty handles and no unresolved writes.
 
@@ -391,8 +391,7 @@ Git response and stream the body. On failure abort the transport. Only
 the caller can send final EOF after checking process exit and the receive
 gate result. These helpers do not launch a process or create a mount.
 
-Reserve create: for creation only. Ordinary parent IDs are at most 255 bytes,
-creation parents at most 248. A writable primary creation bind derives
+Reserve create: for creation only. All parent IDs are at most 120 bytes. A writable primary creation bind derives
 create:<parent> and rejects all other explicit IDs. Ref publication and
 ordinary binds retain the parent ID. RecoverCreation uses the original authorized pending creation operation
 and the configured regional backend. Only a confirmed commit without ref

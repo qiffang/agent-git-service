@@ -33,7 +33,7 @@ type repository struct {
 
 var _ gitstore.RepositoryStream = (*repository)(nil)
 
-// Canonical decimal IDs sort numerically by digit count, then bytes.
+// Both peers lock canonical decimal IDs in strict ASCII byte order.
 func nextRepoID(last, id string) bool {
 	if len(id) == 0 || id[0] == '0' {
 		return false
@@ -43,7 +43,7 @@ func nextRepoID(last, id string) bool {
 			return false
 		}
 	}
-	return len(id) > len(last) || len(id) == len(last) && id > last
+	return id > last
 }
 
 func (m *mux) bind(ctx context.Context, req *pb.BindRepoRequest) (*repository, error) {

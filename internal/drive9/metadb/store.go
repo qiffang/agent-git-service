@@ -192,7 +192,7 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 	if e != nil {
 		return 0, e
 	}
-	if len(sub.TenantID) > 255 || len(sub.FSID) > 255 || len(sub.ID) > 2048 || start.OpId == "" || len(start.OpId) > 255 || len(start.SessionId) != 64 || start.Limits == nil {
+	if len(sub.TenantID) > 255 || len(sub.FSID) > 255 || len(sub.ID) > 2048 || start.OpId == "" || len(start.OpId) > 120 || strings.HasPrefix(start.OpId, "create:") || len(start.SessionId) != 64 || start.Limits == nil {
 		return 0, gateway.ErrDenied
 	}
 	if _, err := hex.DecodeString(start.SessionId); err != nil || start.Limits.DeadlineUnixMs <= time.Now().UnixMilli() || start.Limits.DeadlineUnixMs > time.Now().Add(15*time.Minute).UnixMilli() {

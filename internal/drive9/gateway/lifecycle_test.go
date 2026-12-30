@@ -23,7 +23,7 @@ func (o ordered) ResolveRepository(ctx context.Context, start *pb.SessionStart, 
 	return q, e
 }
 func TestBindingOrder(t *testing.T) {
-	for _, id := range []string{"1", "2", "10", "02", "0", "x", "-3", "+4", " 5"} {
+	for _, id := range []string{"1", "2", "10", "3", "02", "0", "x", "-3", "+4", " 5"} {
 		t.Run(id, func(t *testing.T) {
 			s, w, _, _ := setup(t, func(ctx context.Context, op *Operation) error {
 				for _, n := range []string{".", "..", "a/b"} {
@@ -49,14 +49,14 @@ func TestBindingOrder(t *testing.T) {
 			})
 			done := run(s, w)
 			w.bindReply(t, 1)
-			if id == "10" {
+			if id == "3" {
 				q := w.next(t).GetBindRepo()
 				if q.GetRepoId() != id || q.Slot != 2 || q.ReqSeq != 2 || q.OpId != "o" {
 					t.Fatal(q)
 				}
 				w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_BindRepoResponse{BindRepoResponse: &pb.BindRepoResponse{ReqSeq: 2, Slot: 2, ReadSnapshotGen: 1, RootAttr: &pb.FileAttr{LocalNodeId: "src", Kind: pb.NodeKind_NODE_KIND_DIR}}}}
 			}
-			if e := <-done; (id == "10") != (e == nil) || w.ctx.Err() != nil {
+			if e := <-done; (id == "3") != (e == nil) || w.ctx.Err() != nil {
 				t.Fatal(e)
 			}
 			for len(w.out) > 0 {
@@ -195,7 +195,7 @@ func TestRejectEpoch(t *testing.T) {
 func TestSourceBeforePrimary(t *testing.T) {
 	s, w, _, _ := setup(t, func(ctx context.Context, op *Operation) error {
 		for _, slot := range []pb.RepoSlot{2, 1} {
-			session, e := op.Repository(ctx, ordered{"1"}, slot)
+			session, e := op.Repository(ctx, ordered{"10"}, slot)
 			if e != nil {
 				return e
 			}
@@ -207,7 +207,7 @@ func TestSourceBeforePrimary(t *testing.T) {
 		return op.WriteBody(nil, true)
 	})
 	done := run(s, w)
-	for j, id := range []string{"1", "2"} {
+	for j, id := range []string{"10", "2"} {
 		q := w.next(t).GetBindRepo()
 		if q.GetRepoId() != id || q.Slot != pb.RepoSlot(2-j) || q.ReqSeq != uint64(j+1) {
 			t.Fatal(q)

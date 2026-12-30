@@ -59,7 +59,7 @@ func (s *Server) RecoverCreation(ctx context.Context, source CreationSource, cli
 		return unknown, receive.ErrUnknown
 	}
 	req, e := source.PendingCreation(ctx)
-	if e != nil || !strings.HasPrefix(req.GetOpId(), createPrefix) || !parentID(strings.TrimPrefix(req.GetOpId(), createPrefix)) || len(req.OpId) > 255 {
+	if e != nil || !strings.HasPrefix(req.GetOpId(), createPrefix) || !parentID(strings.TrimPrefix(req.GetOpId(), createPrefix)) || len(req.OpId) > 128 {
 		return unknown, receive.ErrUnknown
 	}
 	result, e := s.queryResult(ctx, req, client)
