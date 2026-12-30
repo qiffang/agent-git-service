@@ -171,3 +171,24 @@ to debug failures without relying on transport-level request state.
 
 The regression gate manifest is `scripts/regression_gate.list`; keep it aligned
 with this document when packages move or disappear.
+
+### Drive9 reference publication (internal, not enabled by standalone gh-server)
+
+The trusted ingress calls `receive.Freeze` on the decompressed receive-pack
+request, then constructs a single-use `receive.Gate` before passing the replay
+reader to Git. The prefix limit is 1 MiB, with up to 4096 SHA-1 commands and
+4096 push options. Report-status is required. Signed certificates and SHA-256
+are not supported by this path. Reject unsupported inputs before launch.
+
+Install cmd/ags-proc-receive as proc-receive in the immutable hook directory.
+The private /run/ags/publish.sock must terminate at this operation's Gate only.
+The launcher owns cancellation, connection deadlines and process cleanup.
+Git has no database handle or repository selector. The publisher is responsible
+for draining writes and asking Drive9 to validate and commit updates. For
+non-atomic pushes Git may already have rejected some commands. For atomic
+pushes both the command set and the result must be all-or-nothing.
+
+Serve errors must abort the outer transport, including after a lost reply.
+Resolve unknown outcomes from durable operation records before reporting or
+emitting events. The hook alone cannot attest to final HTTP status. The
+standalone local-disk transport must not serve Drive9 requests.
