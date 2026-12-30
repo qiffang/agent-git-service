@@ -58,6 +58,9 @@ func TestRejectMountBeforePropagation(t *testing.T) {
 		{mountSpec{1, 1, 0, 1, 4096}, 2, 3},
 		{mountSpec{1, 1, 1, 2, 4096}, 2, 3},
 		{mountSpec{1, 1, 1, 1, 0}, 2, 3},
+		{mountSpec{1, ^uint32(0), 1, 1, 4096}, 2, 3},
+		{mountSpec{1, 1, ^uint32(0), 1, 4096}, 2, 3},
+		{mountSpec{1, 1, 1, 1, 1 << 63}, 2, 3},
 	} {
 		if tc.s.stage(tc.ns, tc.fd, nil) == nil {
 			t.Fatal(tc)

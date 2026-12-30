@@ -150,25 +150,41 @@ func assertMounts(t *testing.T, inside bool, rw uint8) {
 	}
 	defer f.Close()
 	scan := bufio.NewScanner(f)
-	count := 0
+	want := map[string][]string{
+		gitRoot:               {"ro", "nosuid", "nodev"},
+		gitRoot + "/tmp":      {"rw", "nosuid", "nodev", "noexec"},
+		gitRoot + "/repo.git": {[]string{"ro", "rw"}[rw], "nosuid", "nodev", "noexec"},
+	}
+	seen := map[string]bool{}
 	for scan.Scan() {
 		fields := strings.Fields(scan.Text())
-		if len(fields) < 10 || fields[4] != gitRoot+"/repo.git" {
+		if len(fields) < 10 {
+			t.Fatal("invalid mountinfo")
+		}
+		target := fields[4]
+		flags, ok := want[target]
+		if !ok {
 			continue
 		}
-		count++
+		if !inside || seen[target] {
+			t.Fatal("unexpected mount", target)
+		}
+		seen[target] = true
 		options := "," + fields[5] + ","
-		for _, flag := range []string{"noexec", "nosuid", "nodev", []string{"ro", "rw"}[rw]} {
+		for _, flag := range flags {
 			if !strings.Contains(options, ","+flag+",") {
-				t.Fatal("missing", flag)
+				t.Fatal(target, "missing", flag)
 			}
 		}
-		if !strings.Contains(scan.Text(), " - fuse ") || strings.Contains(scan.Text(), "allow_other") {
-			t.Fatal("unexpected mount")
+		if target == gitRoot+"/tmp" && !strings.Contains(scan.Text(), " - tmpfs ") {
+			t.Fatal("expected tmpfs")
+		}
+		if target == gitRoot+"/repo.git" && (!strings.Contains(scan.Text(), " - fuse ") || strings.Contains(scan.Text(), "allow_other")) {
+			t.Fatal("unexpected repository mount")
 		}
 	}
-	if scan.Err() != nil || inside && count != 1 || !inside && count != 0 {
-		t.Fatal("mount visibility", count, scan.Err())
+	if scan.Err() != nil || inside && len(seen) != len(want) {
+		t.Fatal("mount visibility", seen, scan.Err())
 	}
 }
 
