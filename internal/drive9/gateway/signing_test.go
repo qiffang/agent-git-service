@@ -135,8 +135,16 @@ func TestEpochCapacity(t *testing.T) {
 	if !s.authenticated(w.ctx, st.SessionId+"|t|ws|1") || s.authenticated(signed(t.Context(), s, "other"), "other") {
 		t.Fatal("foreground capacity")
 	}
+	s.epochs.capacity = 2
+	const initBinding = "init|init:1:1|t|ws|1|1|0"
+	if !s.authenticated(signed(t.Context(), s, initBinding), initBinding) {
+		t.Fatal("initialization shares foreground capacity")
+	}
 	ctx := signed(t.Context(), s, "epoch|c|t|ws|1")
 	if !s.authenticated(ctx, "epoch|c|t|ws|1") || s.authenticated(ctx, "epoch|c|t|ws|1") {
 		t.Fatal("epoch capacity")
+	}
+	if s.authenticated(signed(t.Context(), s, initBinding), initBinding) {
+		t.Fatal("initialization ignored epoch capacity")
 	}
 }

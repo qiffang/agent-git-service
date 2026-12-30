@@ -350,3 +350,9 @@ subsequent revocation or deletion. Tombstone IDs have separate receipts
 bound to the initialization generation. CoordinateAuthEpoch cannot seed
 rows or use either reserved prefix. Conflicting concurrent first inserts
 may fail and must be reconciled by retry with the original request.
+
+A superseded tombstone retry may return the higher persisted generation
+only after verifying the original deletion receipt and its parameters.
+Unrecorded stale calls fail. A partial set of shards can also reflect a
+concurrent first commit between READ COMMITTED reads. Abort the attempt
+and recheck on retry. Never fill missing shards from a partial result.

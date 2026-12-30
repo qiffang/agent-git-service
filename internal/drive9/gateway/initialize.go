@@ -39,7 +39,7 @@ func (s *Server) InitializeWorkspace(ctx context.Context, r *pb.InitializeWorksp
 		return nil, status.Error(codes.PermissionDenied, "initialization rejected")
 	}
 	v, e := s.authority.Initialize(ctx, r)
-	if e != nil || v.GetMetaAuthEpoch() == 0 || v.InitGeneration != r.InitGeneration || r.TombstoneOnly && !v.FsDeleted {
+	if e != nil || v.GetMetaAuthEpoch() == 0 || v.InitGeneration < r.InitGeneration || v.InitGeneration > r.InitGeneration && !r.TombstoneOnly || r.TombstoneOnly && !v.FsDeleted {
 		return nil, status.Error(codes.Unavailable, "initialization unconfirmed")
 	}
 	return v, nil

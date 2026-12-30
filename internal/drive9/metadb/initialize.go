@@ -78,54 +78,54 @@ func checkWake(ctx context.Context, tx *sql.Tx, k scope, fresh, create bool) err
 	return nil
 }
 
-func markInitialization(ctx context.Context, tx *sql.Tx, k scope, r *pb.InitializeWorkspaceRequest, fresh bool) error {
+func markInitialization(ctx context.Context, tx *sql.Tx, k scope, r *pb.InitializeWorkspaceRequest, fresh, replay bool) (int64, error) {
 	var gen, init int64
 	e := tx.QueryRowContext(ctx, lockMarker, k.tenant, k.fs).Scan(&gen, &init)
 	if e != nil && !errors.Is(e, sql.ErrNoRows) {
-		return e
+		return 0, e
 	}
 	if fresh != (e != nil) {
-		return errState
+		return 0, errState
 	}
 	if fresh {
-		return exactlyOne(tx.ExecContext(ctx, seedMarker, k.tenant, k.fs, r.FsGeneration, r.InitGeneration))
+		return r.InitGeneration, exactlyOne(tx.ExecContext(ctx, seedMarker, k.tenant, k.fs, r.FsGeneration, r.InitGeneration))
 	}
-	if gen != r.FsGeneration || init < 1 || init > r.InitGeneration {
-		return errState
+	if gen != r.FsGeneration || init < 1 || init > r.InitGeneration && !replay {
+		return 0, errState
 	}
 	if init < r.InitGeneration {
-		return exactlyOne(tx.ExecContext(ctx, moveMarker, r.InitGeneration, k.tenant, k.fs, gen))
+		return r.InitGeneration, exactlyOne(tx.ExecContext(ctx, moveMarker, r.InitGeneration, k.tenant, k.fs, gen))
 	}
-	return nil
+	return init, nil
 }
 
-func tombstone(ctx context.Context, tx *sql.Tx, k scope, r *pb.InitializeWorkspaceRequest, v state, fresh bool) (state, error) {
+func tombstone(ctx context.Context, tx *sql.Tx, k scope, r *pb.InitializeWorkspaceRequest, v state, fresh bool) (state, bool, error) {
 	var prior state
 	var requested bool
 	var init int64
 	e := tx.QueryRowContext(ctx, tombReceipt, k.tenant, k.fs, r.ChangeId).Scan(&prior.epoch, &prior.deleted, &prior.generation, &requested, &init)
 	if e == nil {
 		if fresh || !requested || !v.deleted || !prior.deleted || prior.epoch < 1 || prior.epoch > v.epoch || prior.generation != v.generation || init != r.InitGeneration {
-			return state{}, errState
+			return state{}, false, errState
 		}
-		return v, nil
+		return v, true, nil
 	}
 	if !errors.Is(e, sql.ErrNoRows) {
-		return state{}, e
+		return state{}, false, e
 	}
 	if !fresh {
 		if v.epoch == math.MaxInt64 {
-			return state{}, errState
+			return state{}, false, errState
 		}
 		v.epoch++
 		v.deleted = true
 		for i := 0; i < 16; i++ {
 			if e := exactlyOne(tx.ExecContext(ctx, advance, v.epoch, true, k.tenant, k.fs, i)); e != nil {
-				return state{}, e
+				return state{}, false, e
 			}
 		}
 	}
-	return v, exactlyOne(tx.ExecContext(ctx, record, k.tenant, k.fs, r.ChangeId, v.epoch, true, v.generation, true, r.InitGeneration))
+	return v, false, exactlyOne(tx.ExecContext(ctx, record, k.tenant, k.fs, r.ChangeId, v.epoch, true, v.generation, true, r.InitGeneration))
 }
 
 // Initialize seeds all rows atomically. A retry reads the current epoch and
@@ -136,6 +136,7 @@ func (s *Store) Initialize(ctx context.Context, r *pb.InitializeWorkspaceRequest
 	}
 	k := scope{r.TenantId, r.FsId}
 	var final state
+	var generation int64
 	err := s.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
 		v, e := lockShards(ctx, tx, k, r.FsGeneration)
 		if e != nil {
@@ -157,13 +158,15 @@ func (s *Store) Initialize(ctx context.Context, r *pb.InitializeWorkspaceRequest
 				return e
 			}
 		}
+		var replay bool
 		if r.TombstoneOnly {
-			v, e = tombstone(ctx, tx, k, r, v, fresh)
+			v, replay, e = tombstone(ctx, tx, k, r, v, fresh)
 			if e != nil {
 				return e
 			}
 		}
-		if e := markInitialization(ctx, tx, k, r, fresh); e != nil {
+		generation, e = markInitialization(ctx, tx, k, r, fresh, replay)
+		if e != nil {
 			return e
 		}
 		if aux {
@@ -177,5 +180,5 @@ func (s *Store) Initialize(ctx context.Context, r *pb.InitializeWorkspaceRequest
 	if err != nil {
 		return nil, err
 	}
-	return &pb.InitializeWorkspaceResponse{MetaAuthEpoch: uint64(final.epoch), FsDeleted: final.deleted, InitGeneration: r.InitGeneration}, nil
+	return &pb.InitializeWorkspaceResponse{MetaAuthEpoch: uint64(final.epoch), FsDeleted: final.deleted, InitGeneration: generation}, nil
 }

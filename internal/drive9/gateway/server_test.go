@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-
 	"errors"
 	"io"
 	"strings"
@@ -12,8 +11,9 @@ import (
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"google.golang.org/grpc"
-
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 type auth struct {
@@ -334,6 +334,69 @@ func TestInitializeBinding(t *testing.T) {
 		}
 	}
 	if out, e := s.InitializeWorkspace(signed(t.Context(), s, "init|tombstone:op|t|ws|1|2|1"), r); e != nil || !out.GetFsDeleted() {
+		t.Fatal(out, e)
+	}
+}
+
+type initResult struct {
+	*auth
+	result *pb.InitializeWorkspaceResponse
+	err    error
+}
+
+func (a initResult) Initialize(context.Context, *pb.InitializeWorkspaceRequest) (*pb.InitializeWorkspaceResponse, error) {
+	return a.result, a.err
+}
+
+func TestUnconfirmedInitialization(t *testing.T) {
+	s, _, a, _ := setup(t, func(context.Context, *Operation) error { panic("handler") })
+	r := &pb.InitializeWorkspaceRequest{TenantId: "t", FsId: "ws", FsGeneration: 1, InitGeneration: 1, ChangeId: "tombstone:delete", TombstoneOnly: true}
+	for _, reply := range []initResult{
+		{a, nil, nil},
+		{a, &pb.InitializeWorkspaceResponse{InitGeneration: 1, FsDeleted: true}, nil},
+		{a, &pb.InitializeWorkspaceResponse{InitGeneration: 0, MetaAuthEpoch: 1, FsDeleted: true}, nil},
+		{a, &pb.InitializeWorkspaceResponse{InitGeneration: 1, MetaAuthEpoch: 1}, nil},
+		{a, &pb.InitializeWorkspaceResponse{InitGeneration: 1, MetaAuthEpoch: 1, FsDeleted: true}, io.EOF},
+	} {
+		s.authority = reply
+		if out, e := s.InitializeWorkspace(signed(t.Context(), s, "init|tombstone:delete|t|ws|1|1|1"), r); out != nil || status.Code(e) != codes.Unavailable {
+			t.Fatal(out, e)
+		}
+	}
+}
+
+func TestInitializationFields(t *testing.T) {
+	s, _, a, _ := setup(t, func(context.Context, *Operation) error { panic("handler") })
+	for _, id := range []string{"init:1:1", "tombstone:del"} {
+		b := &pb.CoordinateAuthEpochRequest{ChangeId: id, FsGeneration: 1, TenantId: "t", FsId: "ws", BumpMetaEpoch: true}
+		if _, e := s.CoordinateAuthEpoch(signed(t.Context(), s, "epoch|"+id+"|t|ws|1"), b); status.Code(e) != codes.PermissionDenied {
+			t.Fatal(id, e)
+		}
+	}
+	for _, field := range []string{"id", "fs", "tenant", "operation", "generation", "init"} {
+		r := &pb.InitializeWorkspaceRequest{TenantId: "t", FsId: "ws", FsGeneration: 1, InitGeneration: 1, TombstoneOnly: true, ChangeId: "tombstone:op"}
+		long := strings.Repeat("a", 256)
+		switch field {
+		case "id":
+			r.ChangeId = "tombstone:" + long
+		case "fs":
+			r.FsId = long
+		case "tenant":
+			r.TenantId = long
+		case "operation":
+			r.ChangeId = "tombstone:"
+		case "generation":
+			r.FsGeneration = 0
+		case "init":
+			r.InitGeneration = -1
+		}
+		if ValidInitialization(r) {
+			t.Fatal(field)
+		}
+	}
+	s.authority = initResult{a, &pb.InitializeWorkspaceResponse{InitGeneration: 2, MetaAuthEpoch: 3, FsDeleted: true}, nil}
+	r := &pb.InitializeWorkspaceRequest{TenantId: "t", FsId: "ws", FsGeneration: 1, InitGeneration: 1, TombstoneOnly: true, ChangeId: "tombstone:op"}
+	if out, e := s.InitializeWorkspace(signed(t.Context(), s, "init|tombstone:op|t|ws|1|1|1"), r); e != nil || out.GetInitGeneration() != 2 {
 		t.Fatal(out, e)
 	}
 }

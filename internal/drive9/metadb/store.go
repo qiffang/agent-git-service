@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"hash/fnv"
@@ -21,7 +22,7 @@ var errState = errors.New("inconsistent Drive9 metadata")
 
 type Store struct{ db *sql.DB }
 
-func Open(dsn string) (*Store, error) {
+func scopedConnector(dsn string) (driver.Connector, error) {
 	cfg, e := mysql.ParseDSN(dsn)
 	if e != nil || cfg.DBName == "" || cfg.MultiStatements || cfg.InterpolateParams {
 		return nil, errState
@@ -35,7 +36,15 @@ func Open(dsn string) (*Store, error) {
 	if e != nil {
 		return nil, e
 	}
-	db := sql.OpenDB(connector{base})
+	return connector{base}, nil
+}
+
+func Open(dsn string) (*Store, error) {
+	c, e := scopedConnector(dsn)
+	if e != nil {
+		return nil, e
+	}
+	db := sql.OpenDB(c)
 	db.SetMaxOpenConns(64)
 	db.SetMaxIdleConns(8)
 	return &Store{db}, nil
