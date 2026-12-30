@@ -469,3 +469,11 @@ The peer runs as a separate Go process with that checkout's module and
 uses its receive-pack parser, signer and gRPC client. The test exercises
 a deletion command without a pack on loopback. Admission, repository
 binding and stat replies are fixtures. It performs no publication or SQL.
+
+NewRoot constructs a single pre-bound FUSE tree. The caller budgets the
+total bytes of distinct opaque identity keys, including the root, separately
+from process memory. Inode numbers are allocated once per identity for the
+life of this tree. Directory pages reuse repofs validation. Node Getattr
+delegates to a matching open handle when available. Read-only Open checks
+the returned identity before handing the descriptor to the bridge. This
+stage does not enable a kernel mount or directory mutations.

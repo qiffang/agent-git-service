@@ -195,12 +195,25 @@ func (f *FS) stat(name string, follow bool) (os.FileInfo, error) {
 func (f *FS) Stat(name string) (os.FileInfo, error)  { return f.stat(name, true) }
 func (f *FS) Lstat(name string) (os.FileInfo, error) { return f.stat(name, false) }
 func (f *FS) ReadDir(name string) ([]os.FileInfo, error) {
+	entries, e := f.ReadEntries(name)
+	if e != nil {
+		return nil, e
+	}
+	var out []os.FileInfo
+	for _, d := range entries {
+		out = append(out, info{d.Name, d.Attr})
+	}
+	return out, nil
+}
+
+// ReadEntries retains stream-local identities for the FUSE adapter.
+func (f *FS) ReadEntries(name string) ([]*pb.DirEntry, error) {
 	p, e := f.resolve(name)
 	if e != nil {
 		return nil, e
 	}
 	op := &pb.FsReadDirOp{RelPath: p, Limit: 128, IncludeAttrs: true}
-	var out []os.FileInfo
+	var out []*pb.DirEntry
 	seen := map[string]bool{}
 	for {
 		r, e := f.call(&pb.FsRequest{Op: &pb.FsRequest_ReadDir{ReadDir: op}})
@@ -218,7 +231,7 @@ func (f *FS) ReadDir(name string) ([]os.FileInfo, error) {
 				return nil, syscall.EIO
 			}
 			seen[d.Name] = true
-			out = append(out, info{d.Name, d.Attr})
+			out = append(out, d)
 		}
 		if r.NextCursor == "" {
 			break
@@ -228,7 +241,7 @@ func (f *FS) ReadDir(name string) ([]os.FileInfo, error) {
 		}
 		op.Cursor = r.NextCursor
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name() < out[j].Name() })
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
 func (f *FS) MkdirAll(name string, mode os.FileMode) error {
