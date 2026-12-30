@@ -487,3 +487,14 @@ The wire format has no handle selector for utimes, so a handle-based mtime
 change returns ENOTSUP. Access time is not persisted. Multiple supported
 changes run in order and stop on the first failure without rollback.
 Directory fsync checks the live directory before forwarding the barrier.
+
+The Linux-only ags-fuse process serves an already mounted FUSE character
+device on FD 3. FD 4 is the private file socket. FD 5 supplies exactly one
+big-endian Launch record followed by EOF. FD 6 is a private readiness pipe.
+The trusted parent must verify the matching single-use ticket after root
+Stat and FUSE_INIT, enforce the startup deadline, and supervise all exits.
+Never pass these descriptors to Git. The launcher must enforce the same
+read-only mode and Git UID/GID on the mount and provide a frame size from
+4096 to 262144 bytes. The adapter disables writeback and passthrough and
+sets zero metadata TTLs. It does not create the namespace or the mount.
+A successful process exit alone never confirms a Git operation.
