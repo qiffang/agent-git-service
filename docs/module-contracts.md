@@ -192,3 +192,21 @@ Serve errors must abort the outer transport, including after a lost reply.
 Resolve unknown outcomes from durable operation records before reporting or
 emitting events. The hook alone cannot attest to final HTTP status. The
 standalone local-disk transport must not serve Drive9 requests.
+
+### Drive9 repository and process lifetimes
+
+Trusted ingress binds one RepositoryStream to a gitstore.RepoSession. The name
+labels the session only. No API on RepoSession selects another repository or
+returns a host path. A stream owns its billy filesystem and checks authorization
+for every handle operation. It must interrupt active I/O on concurrent Close,
+make persisted objects immutable, and publish through server-side CAS. Prepared
+commits are session-local. Recovery from a durable intent requires fresh
+authorization and server-side verification.
+
+internal/drive9/native.Pool counts starting, executing and cleaning groups.
+Run consumes one fresh group per operation. Start and the stop methods must
+synchronize on partially initialized resources. Verify must positively establish
+that no processes, mounts, or open connections remain. A cleanup error reserves
+the slot until instance replacement. Late successful cleanup can release a
+timed-out slot. Readiness loss is sticky. This package manages admission and
+cleanup ordering only. It does not create Linux namespaces or mounts.
