@@ -28,11 +28,7 @@ func TestProcessLeaf(t *testing.T) {
 		time.Sleep(time.Minute)
 		return
 	}
-	path := os.Getenv("AGS_TEST_CGROUP_PARENT")
-	if path == "" {
-		t.Skip("requires an exclusively delegated cgroup v2 test parent")
-	}
-	parent, err := os.Open(path)
+	parent, err := os.Open(testCgroupParent(t))
 	if err != nil {
 		t.Fatal(err)
 	}

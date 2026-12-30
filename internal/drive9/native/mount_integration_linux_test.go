@@ -293,14 +293,7 @@ func TestMountInitFixture(t *testing.T) {
 func TestPrivateHTTP(t *testing.T) {
 	t.Run("direct", func(t *testing.T) { testPrivateHTTP(t, "") })
 	t.Run("supervised", func(t *testing.T) {
-		path, configured := os.LookupEnv("AGS_TEST_CGROUP_PARENT")
-		if !configured {
-			t.Skip("requires a dedicated cgroup v2 parent and readable fusectl")
-		}
-		if path == "" {
-			t.Fatal("empty cgroup parent")
-		}
-		testPrivateHTTP(t, path)
+		testPrivateHTTP(t, testCgroupParent(t))
 	})
 }
 
