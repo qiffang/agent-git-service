@@ -667,3 +667,21 @@ before Start. Smart HTTP maps these to 429 or 503 respectively with
 Retry-After: 2 (the initial queue budget in seconds) and no-store.
 After admission all failures remain wrapped, including failures with the
 same underlying cause. Never invite a retry after execution may have begun.
+
+### Linux process accounting
+
+The native processLeaf helper requires an exclusively delegated cgroup v2
+parent with memory and PID controllers enabled. Keep the parent descriptor
+open and the subtree private until removal. Each new leaf uses a random
+name, writes memory.max and pids.max and checks both values before launch.
+Attach through UseCgroupFD on each child before Start. Unsupported clone3
+placement must fail. Never migrate a running PID as a fallback.
+
+Stop new launches before cgroup.kill. Join all kill calls and reap children
+before removal. Only a complete cgroup.events with one populated 0 confirms
+an empty subtree. Missing controls, failed verification and removal failures
+must retain the slot. This check covers tasks only. Namespace, FUSE and
+pipe cleanup still require separate evidence. This helper is not wired
+into production. TestProcessLeaf runs only with AGS_TEST_CGROUP_PARENT
+set to a dedicated writable test parent. It starts and kills a test child
+inside a newly created leaf.
