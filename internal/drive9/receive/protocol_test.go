@@ -110,7 +110,11 @@ func TestGitPush(t *testing.T) {
 	socket := filepath.Join(socketDir, "hook")
 	for _, atomic := range []bool{false, true} {
 		repo := "normal.git"
-		args := []string{"push", "--porcelain", "-o", "message=发布\t版本\r"}
+		capture := filepath.Join(dir, "capture")
+		if err := os.WriteFile(capture, []byte("#!/bin/sh\ngit receive-pack \"$@\" | tee report.bin\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"push", "--receive-pack=./capture", "--porcelain", "-o", "message=发布\t版本\r"}
 		if atomic {
 			repo = "atomic.git"
 			args = append(args, "--atomic")
@@ -127,7 +131,7 @@ func TestGitPush(t *testing.T) {
 			t.Fatal(err)
 		}
 		updates := []Update{{zero, id, a.Ref}, {zero, id, b.Ref}}
-		gate, err := New(Intent{Updates: updates, Atomic: atomic, PushOptions: true, Options: []string{"message=发布\t版本\r"}}, func(ctx context.Context, i Intent) (map[string]bool, error) {
+		gate, err := New(Intent{Updates: updates, SideBand64K: true, Atomic: atomic, PushOptions: true, Options: []string{"message=发布\t版本\r"}}, func(ctx context.Context, i Intent) (map[string]bool, error) {
 			if len(i.Updates) != 2 || i.Atomic != atomic {
 				return nil, ErrProtocol
 			}
@@ -157,6 +161,24 @@ func TestGitPush(t *testing.T) {
 		listener.Close()
 		if err = <-done; err != nil || !strings.Contains(out, "denied") {
 			t.Fatalf("%v %s", err, out)
+		}
+		raw, e := os.ReadFile(filepath.Join(dir, "report.bin"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		// Local transport includes the ref advertisement before the report.
+		rd := bytes.NewReader(raw)
+		for {
+			_, end, e := read(rd)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if end {
+				break
+			}
+		}
+		if _, e := gate.Report(rd); e != nil {
+			t.Fatalf("native report %q %v", raw, e)
 		}
 		want := b.Ref
 		if atomic {

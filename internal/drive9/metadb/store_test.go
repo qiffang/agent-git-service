@@ -406,7 +406,7 @@ func TestOpenSettings(t *testing.T) {
 }
 
 func TestAuditShape(t *testing.T) {
-	for _, q := range []string{ownerSpace, lockOwner, insertSubject, insertOwner, incrementSequence, gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
+	for _, q := range []string{lookupRepo, insertRepo, retryRepo, finishRepo, ownerSpace, lockOwner, insertSubject, insertOwner, incrementSequence, gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
 		if audit(q) != nil {
 			t.Error(q)
 		}

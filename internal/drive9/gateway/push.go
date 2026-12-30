@@ -1,8 +1,10 @@
 package gateway
 
 import (
+	"bufio"
 	"context"
 	"io"
+	"log/slog"
 	"slices"
 
 	"github.com/go-git/go-billy/v5"
@@ -11,9 +13,11 @@ import (
 )
 
 type PushSession struct {
-	Body  io.Reader
-	Gate  *receive.Gate
-	Files billy.Filesystem
+	operation *Operation
+	trusted   *receive.Gate
+	Body      io.Reader
+	Gate      *receive.Gate
+	Files     billy.Filesystem
 	io.Closer
 }
 
@@ -46,7 +50,7 @@ func (op *Operation) Push(ctx context.Context, policy RepositoryPolicy) (*PushSe
 		r.Close()
 		return nil, e
 	}
-	return &PushSession{Body: body, Gate: gate, Files: r.fs, Closer: r}, nil
+	return &PushSession{operation: op, trusted: gate, Body: body, Gate: gate, Files: r.fs, Closer: r}, nil
 }
 
 func matches(i receive.Intent, f *pb.FrozenPushIntent) bool {
@@ -65,4 +69,35 @@ func matches(i receive.Intent, f *pb.FrozenPushIntent) bool {
 		}
 	}
 	return true
+}
+
+// FinishCGI takes bounded, privately spooled stdout after the execution
+// group exits. A failed process or hook must be passed as executionErr.
+// The publication gate is always the one created for this operation.
+func (p *PushSession) FinishCGI(src io.Reader, executionErr error) error {
+	if executionErr != nil {
+		return executionErr
+	}
+	if p == nil || p.operation == nil || p.trusted == nil || src == nil {
+		return ErrProtocol
+	}
+	op := p.operation
+	r, e := ParseSmart(op.start)
+	if e != nil || !r.Receive || r.Discovery {
+		return ErrProtocol
+	}
+	rd := bufio.NewReaderSize(src, 8192)
+	const mime = "application/x-git-receive-pack-result"
+	if e = cgiHeaders(rd, mime); e != nil {
+		return e
+	}
+	report, e := p.trusted.Report(rd)
+	if e != nil {
+		slog.Error("Drive9 receive-pack publication could not be verified", "error", e)
+		return e
+	}
+	if e = op.cgiResponse(mime); e != nil {
+		return e
+	}
+	return op.WriteBody(report, true)
 }

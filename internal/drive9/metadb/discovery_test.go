@@ -104,7 +104,11 @@ func TestCreationReservation(t *testing.T) {
 				}
 				e = d.transition(ctx, true)
 				if tc == "stale" || tc == "revoke" {
-					if e == nil || row.repo.ready {
+					want := errState
+					if tc == "revoke" {
+						want = gateway.ErrDenied
+					}
+					if !errors.Is(e, want) || row.repo.ready {
 						t.Fatal(e, row)
 					}
 				} else if e != nil || !row.repo.ready {
@@ -117,6 +121,9 @@ func TestCreationReservation(t *testing.T) {
 			default:
 				if e == nil || req != nil || *row != before {
 					t.Fatal(req, e, row)
+				}
+				if tc == "clone" && !errors.Is(e, gateway.ErrDenied) || (tc == "invalid" || tc == "overflow") && !errors.Is(e, errState) {
+					t.Fatal(e)
 				}
 				if (tc == "unknown" || tc == "same attempt") && !errors.Is(e, receive.ErrUnknown) {
 					t.Fatal(e)

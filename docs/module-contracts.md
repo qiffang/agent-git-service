@@ -417,3 +417,16 @@ ID without changing the repo ID. An unknown or expired result holds the
 reservation. Concurrent changes invalidate stale transitions. Recovery
 is request-driven here. Background reconciliation, migration of existing
 names, production authorization and listener wiring remain outstanding.
+
+### Receive-pack confirmation
+
+After joining the native process and private hook, call PushSession.FinishCGI
+with the execution error and bounded private stdout. Only this path handles
+receive-pack POST. Gate.Report compares the complete report against a copy
+of durable per-ref outcomes saved after a successful hook flush. Missing
+hook commands can only report rejection. Incomplete exchanges stay unknown.
+The 2 MiB result budget includes side-band framing and progress. Discard
+progress, replace rejection details with a fixed reason and reject fatal
+bands, extra bytes, unsupported status options or contradictory results.
+No response header is emitted until verification succeeds. On failure
+abort transport and reconcile via the original operation ID.

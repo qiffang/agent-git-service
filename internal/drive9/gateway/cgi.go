@@ -116,6 +116,30 @@ func (op *Operation) ForwardCGI(src io.Reader) error {
 		expected = "application/x-" + r.service() + "-advertisement"
 	}
 	rd := bufio.NewReaderSize(src, 8192)
+	if e := cgiHeaders(rd, expected); e != nil {
+		return e
+	}
+	if e := op.cgiResponse(expected); e != nil {
+		return e
+	}
+	buf := make([]byte, op.mux.frame)
+	for {
+		n, e := rd.Read(buf)
+		if n > 0 {
+			if err := op.WriteBody(buf[:n], false); err != nil {
+				return err
+			}
+		}
+		if e == io.EOF {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+	}
+}
+
+func cgiHeaders(rd *bufio.Reader, expected string) error {
 	seen := false
 	remaining := 8192
 	for {
@@ -146,22 +170,8 @@ func (op *Operation) ForwardCGI(src io.Reader) error {
 	if !seen {
 		return ErrProtocol
 	}
-	if e := op.Respond(200, map[string]*pb.HeaderValues{"Content-Type": {Values: []string{expected}}, "Cache-Control": {Values: []string{"no-store"}}}); e != nil {
-		return e
-	}
-	buf := make([]byte, op.mux.frame)
-	for {
-		n, e := rd.Read(buf)
-		if n > 0 {
-			if err := op.WriteBody(buf[:n], false); err != nil {
-				return err
-			}
-		}
-		if e == io.EOF {
-			return nil
-		}
-		if e != nil {
-			return e
-		}
-	}
+	return nil
+}
+func (op *Operation) cgiResponse(expected string) error {
+	return op.Respond(200, map[string]*pb.HeaderValues{"Content-Type": {Values: []string{expected}}, "Cache-Control": {Values: []string{"no-store"}}})
 }

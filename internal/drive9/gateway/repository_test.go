@@ -142,7 +142,7 @@ func TestPush(t *testing.T) {
 	old, next, ref := strings.Repeat("0", 40), strings.Repeat("1", 40), "refs/heads/main"
 	command := old + " " + next + " " + ref
 	prefix := packet("shallow "+next) + packet(command+"\x00report-status-v2 atomic push-options") + "0000" + packet("a\xff") + "0000"
-	for _, tc := range []string{"ok", "ref", "report", "shallow", "option", "unknown"} {
+	for _, tc := range []string{"ok", "ref", "report", "shallow", "option", "unknown", "conflict", "exit"} {
 		t.Run(tc, func(t *testing.T) {
 			s, w, _, start := setup(t, func(ctx context.Context, op *Operation) error {
 				push, e := op.Push(ctx, policy{"repo"})
@@ -166,12 +166,18 @@ func TestPush(t *testing.T) {
 				if !strings.Contains(out.String(), "ok "+ref) {
 					return ErrProtocol
 				}
-				if e := op.Respond(200, nil); e != nil {
-					return e
+				line := "ok " + ref + "\n"
+				if tc == "conflict" {
+					line = "ng " + ref + " denied\n"
 				}
-				return op.WriteBody(nil, true)
+				var exit error
+				if tc == "exit" {
+					exit = io.ErrUnexpectedEOF
+				}
+				return push.FinishCGI(strings.NewReader("Content-Type: application/x-git-receive-pack-result\r\n\r\n"+packet("unpack ok\n")+packet(line)+"0000"), exit)
 			})
 			start.HttpRequest.ContentLength = -1
+			start.HttpRequest.Path = "/space/repo.git/git-receive-pack"
 			start.Limits.MaxFrameBytes = 512
 			start.Limits.MaxPushBytes = 512
 			f := &pb.FrozenPushIntent{Atomic: true, ReportStatusV2: true, HasPushOptions: true, PushOptions: [][]byte{[]byte("a\xff")}, ShallowOids: []string{next}, Refs: []*pb.ExpectedRefIntent{{RefName: ref, OldOid: old, NewOid: next}}}
@@ -188,7 +194,7 @@ func TestPush(t *testing.T) {
 			}
 			w.body(prefix+"PACK", true)
 			done := run(s, w)
-			if tc == "ok" || tc == "unknown" {
+			if tc == "ok" || tc == "unknown" || tc == "conflict" || tc == "exit" {
 				w.bindReply(t, 1)
 				q := w.next(t).GetFsRequest()
 				if q.GetPublishRefs().GetSource() != "proc_receive" || q.MutSeq != 1 || !q.GetPublishRefs().Atomic {
@@ -203,8 +209,21 @@ func TestPush(t *testing.T) {
 			if e := <-done; (e == nil) != (tc == "ok") {
 				t.Fatal(tc, e)
 			}
+			if tc == "ok" {
+				if w.next(t).GetHttpResponseHead().GetStatusCode() != 200 {
+					t.Fatal("missing response")
+				}
+				chunk := w.next(t).GetHttpResponseChunk()
+				if !chunk.GetEof() || !bytes.Contains(chunk.GetData(), []byte("ok "+ref)) {
+					t.Fatal(chunk)
+				}
+			}
 			for len(w.out) > 0 {
-				if (<-w.out).GetBindRepo() != nil {
+				frame := <-w.out
+				if frame.GetHttpResponseHead() != nil || frame.GetHttpResponseChunk() != nil {
+					t.Fatal("unverified response")
+				}
+				if frame.GetBindRepo() != nil {
 					t.Error("bound mismatched push")
 				}
 			}

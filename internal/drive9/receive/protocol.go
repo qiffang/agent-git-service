@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"sync/atomic"
 
@@ -27,12 +28,15 @@ type Intent struct {
 	Options             []string
 	ShallowOIDs         []string
 	ReportV2            bool
+	SideBand64K         bool
 }
 
 // Publish drains file writes and returns durable per-ref outcomes only.
 type Publish func(context.Context, Intent) (map[string]bool, error)
 type Gate struct {
 	used                    atomic.Bool
+	confirmed               atomic.Pointer[map[string]bool]
+	sideband                bool
 	expected                map[string]Update
 	atomicPush, readOptions bool
 	options                 []string
@@ -58,7 +62,7 @@ func New(i Intent, p Publish) (*Gate, error) {
 	if len(i.Options) > 0 && !i.PushOptions || p == nil || len(i.Updates) == 0 || len(i.Updates) > 4096 || len(i.Options) > 4096 {
 		return nil, ErrProtocol
 	}
-	g := &Gate{expected: map[string]Update{}, atomicPush: i.Atomic, readOptions: i.PushOptions, options: append([]string(nil), i.Options...), publish: p}
+	g := &Gate{sideband: i.SideBand64K, expected: map[string]Update{}, atomicPush: i.Atomic, readOptions: i.PushOptions, options: append([]string(nil), i.Options...), publish: p}
 	total := 0
 	for _, u := range i.Updates {
 		line := u.Old + " " + u.New + " " + u.Ref
@@ -218,6 +222,8 @@ func (g *Gate) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	if err := flush(w); err != nil {
 		return errors.Join(ErrUnknown, err)
 	}
+	confirmed := maps.Clone(result)
+	g.confirmed.Store(&confirmed)
 	return nil
 }
 func printable(s string) bool {

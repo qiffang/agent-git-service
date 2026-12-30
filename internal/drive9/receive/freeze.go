@@ -41,6 +41,8 @@ func Freeze(body io.Reader) (Intent, io.Reader, error) {
 				case "report-status", "report-status-v2":
 					report = true
 					i.ReportV2 = i.ReportV2 || feature == "report-status-v2"
+				case "side-band-64k":
+					i.SideBand64K = true
 				case "atomic":
 					i.Atomic = true
 				case "push-options":
