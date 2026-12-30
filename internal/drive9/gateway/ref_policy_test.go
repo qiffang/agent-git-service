@@ -229,3 +229,35 @@ func TestPublicationSource(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectPushNamespaces(t *testing.T) {
+	const zero = "0000000000000000000000000000000000000000"
+	old, next := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	for _, tc := range []struct {
+		ref, newOID string
+		keep, force bool
+	}{
+		{"refs/pull/7/head", next, false, false},
+		{"refs/pull/7/head", zero, false, false},
+		{"refs/locks/task", next, true, false},
+		{"refs/locks/task", zero, true, true},
+		{"refs/custom/item", next, true, false},
+		{"refs/custom/item", zero, true, true},
+		{"refs/heads/pull/x", next, true, true},
+		{"refs/tags/v1", next, true, true},
+	} {
+		u := receive.Update{Ref: tc.ref, Old: old, New: tc.newOID}
+		op, err := selectRefs(receive.Intent{Updates: []receive.Update{u}}, "proc_receive", map[receive.Update]RefDecision{u: PermitForceOrDelete})
+		if err != nil || len(op.Updates) != 0 && !tc.keep || tc.keep && (len(op.Updates) != 1 || op.Updates[0].AllowNonFf != tc.force || op.Updates[0].OldOid != old) {
+			t.Fatalf("%+v: %v %v", tc, op, err)
+		}
+	}
+	a := receive.Update{Ref: "refs/pull/1/head", Old: zero, New: next}
+	b := receive.Update{Ref: "refs/heads/topic", Old: zero, New: next}
+	for _, atomic := range []bool{false, true} {
+		op, err := selectRefs(receive.Intent{Updates: []receive.Update{a, b}, Atomic: atomic}, "proc_receive", map[receive.Update]RefDecision{a: RequireFastForward, b: RequireFastForward})
+		if err != nil || atomic && len(op.Updates) != 0 || !atomic && (len(op.Updates) != 1 || op.Updates[0].RefName != b.Ref) {
+			t.Fatal(atomic, op, err)
+		}
+	}
+}

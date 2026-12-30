@@ -433,6 +433,12 @@ and tag protection, lock rules and approvals for each exact old/new/ref
 tuple. Return an explicit decision per tuple. Missing decisions, faults
 and cancellation abort the operation.
 
+For proc_receive, always reject refs/pull/* and clear AllowNonFf on
+non-delete updates outside refs/heads/* and refs/tags/*, even when the
+policy grants force. A custom ref deletion still requires explicit
+permission and exact old-OID comparison. The storage server must enforce
+ancestry for all custom namespaces before deployment.
+
 Keep permitted updates in hook order. Only explicit force/delete approval
 may set AllowNonFf. On a complete denial or any atomic denial send one
 empty PublishRefs with the original source, atomic flag and push options.

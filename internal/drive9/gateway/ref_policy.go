@@ -69,6 +69,14 @@ func selectRefs(i receive.Intent, source string, decisions map[receive.Update]Re
 		if force && u.Old == zero {
 			return nil, ErrProtocol
 		}
+		if source == "proc_receive" {
+			if strings.HasPrefix(u.Ref, "refs/pull/") {
+				continue
+			}
+			if u.New != zero && !strings.HasPrefix(u.Ref, "refs/heads/") && !strings.HasPrefix(u.Ref, "refs/tags/") {
+				force = false
+			}
+		}
 		if !force && (u.New == zero || strings.HasPrefix(u.Ref, "refs/tags/") && u.Old != zero) {
 			continue
 		}
