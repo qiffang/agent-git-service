@@ -21,7 +21,10 @@ type stream interface {
 type mux struct {
 	ended     atomic.Bool
 	expected  atomic.Uint64
-	bound     [3]atomic.Bool
+	bindMu    sync.Mutex
+	bound     [3]*repository
+	lastID    string
+	ending    bool
 	ctx       context.Context
 	cancel    context.CancelCauseFunc
 	wire      stream

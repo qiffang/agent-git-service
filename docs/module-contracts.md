@@ -256,3 +256,9 @@ subset. Recover performs a single result lookup over a regional mTLS client.
 Never pass a caller-selected backend or work item. Retain the fence and
 pending record on any unknown result. Only a confirmed abort permits
 business-level reconsideration. Never reissue PublishRefs during recovery.
+
+Authority returns ErrDenied for explicit denials. Unavailable dependencies
+and internal timeouts yield 503 during admission. Parent cancellation stops
+the RPC. Bind distinct repository IDs in ascending byte order. Closing a
+session with an in-flight request aborts the transport. SessionFinish requires
+all bound repositories closed, no dirty handles and no unresolved writes.

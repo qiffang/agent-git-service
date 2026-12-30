@@ -256,7 +256,7 @@ func TestSealed(t *testing.T) {
 	w.bindReply(t, 1)
 	q := w.next(t).GetFsRequest()
 	w.reply(&pb.FsResponse{ReqSeq: q.ReqSeq, MutSeq: q.MutSeq, RefStatuses: []*pb.RefPublishStatus{{RefName: "refs/heads/main", Ok: true, CommittedOid: "1"}}})
-	if e := <-done; e != nil {
+	if e := <-done; e == nil {
 		t.Fatal(e)
 	}
 }
@@ -317,5 +317,46 @@ func TestCloseDuringBlockedSend(t *testing.T) {
 				t.Fatal("session deadline reached")
 			}
 		})
+	}
+}
+
+func TestRepoSessionCloseWhileHeadBlocked(t *testing.T) {
+	ready := make(chan func() error, 1)
+	s, w, _, _ := setup(t, func(ctx context.Context, op *Operation) error {
+		session, e := op.Repository(ctx, policy{"repo"}, 1)
+		if e != nil {
+			return e
+		}
+		ready <- session.Close
+		if _, e := session.HeadSHA(ctx, "main"); e == nil {
+			t.Error("read succeeded")
+		}
+		if _, e := session.HeadSHA(ctx, "main"); e == nil {
+			t.Error("closed session reused")
+		}
+		return ErrProtocol
+	})
+	b := &blockedWire{wire: w, entered: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() { done <- s.Handle(b) }()
+	w.bindReply(t, 1)
+	select {
+	case <-b.entered:
+	case <-w.ctx.Done():
+		t.Fatal("send not entered")
+	}
+	closeRepo := <-ready
+	closed := make(chan error, 1)
+	go func() { closed <- closeRepo() }()
+	select {
+	case e := <-closed:
+		if e != nil {
+			t.Fatal(e)
+		}
+	case <-w.ctx.Done():
+		t.Fatal("close blocked")
+	}
+	if e := <-done; e == nil || w.ctx.Err() != nil || len(w.out) != 0 {
+		t.Fatal(e, w.ctx.Err())
 	}
 }

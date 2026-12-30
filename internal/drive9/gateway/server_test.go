@@ -97,10 +97,14 @@ func setup(t *testing.T, h Handler) (*Server, *wire, *auth, *pb.SessionStart) {
 }
 
 func TestRejectBeforeAdmission(t *testing.T) {
-	for _, tc := range []string{"bad version", "bad limit", "wrong generation", "expired", "no tls", "duplicate", "bad signature", "bad id"} {
+	for _, tc := range []string{"method", "path", "bad version", "bad limit", "wrong generation", "expired", "no tls", "duplicate", "bad signature", "bad id"} {
 		t.Run(tc, func(t *testing.T) {
 			s, w, a, start := setup(t, func(context.Context, *Operation) error { panic("handler entered") })
 			switch tc {
+			case "method":
+				start.HttpRequest.Method = ""
+			case "path":
+				start.HttpRequest.Path = ""
 			case "bad version":
 				start.ProtocolVersion++
 			case "bad limit":
@@ -241,5 +245,52 @@ func TestFailedCredit(t *testing.T) {
 	s, w, _, _ := setup(t, func(context.Context, *Operation) error { panic("handler entered") })
 	if s.Handle(failCredit{w}) == nil {
 		t.Fatal("missing error")
+	}
+}
+
+type failingAuth struct {
+	*auth
+	admit, check error
+	cancel       context.CancelFunc
+}
+
+func (f failingAuth) Admit(ctx context.Context, s *pb.SessionStart) (uint64, error) {
+	if f.cancel != nil {
+		f.cancel()
+	}
+	return 1, f.admit
+}
+func (f failingAuth) Check(context.Context, *pb.SessionStart, uint64) error { return f.check }
+func TestAuthorityFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int32
+	}{
+		{"denied", errors.Join(ErrDenied, ErrProtocol), 403}, {"outage", io.EOF, 503}, {"dependency deadline", context.DeadlineExceeded, 503}, {"dependency canceled", context.Canceled, 503},
+	} {
+		for _, admit := range []bool{true, false} {
+			t.Run(tc.name, func(t *testing.T) {
+				s, w, a, _ := setup(t, func(context.Context, *Operation) error { panic("entered") })
+				f := failingAuth{auth: a}
+				if admit {
+					f.admit = tc.err
+				} else {
+					f.check = tc.err
+				}
+				s.authority = f
+				if e := s.Handle(w); e != nil || len(w.out) != 1 || (<-w.out).GetRejected().GetHttpStatus() != tc.want {
+					t.Fatal(admit, e)
+				}
+			})
+		}
+	}
+	s, w, a, _ := setup(t, func(context.Context, *Operation) error { panic("entered") })
+	ctx, cancel := context.WithCancel(w.ctx)
+	defer cancel()
+	w.ctx = ctx
+	s.authority = failingAuth{auth: a, cancel: cancel, admit: context.Canceled}
+	if e := s.Handle(w); e == nil || len(w.out) != 0 {
+		t.Fatal(e)
 	}
 }

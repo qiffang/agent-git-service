@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -18,6 +19,10 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
+
+// Only an explicit policy denial may return ErrDenied. Backend failures,
+// including internal timeouts, must remain distinguishable from denials.
+var ErrDenied = errors.New("operation denied")
 
 // Authority owns durable one-time admission, sampling the metadata epoch
 // before checking the mapped subject, and operation-specific reauthorization.
@@ -92,7 +97,7 @@ func (s *Server) CoordinateAuthEpoch(ctx context.Context, b *pb.CoordinateAuthEp
 func valid(start *pb.SessionStart) bool {
 	k := start.GetScope()
 	p := start.GetPrincipal()
-	if start.GetProtocolVersion() != 1 || k == nil || p == nil || !clean(k.FsId) || !clean(k.TenantId) || k.FsGeneration < 1 || k.DataAuthEpoch == 0 || !clean(start.OpId) || !clean(p.SubjectId) || !clean(p.SubjectType) || !clean(p.Space) || !validLimits(start.HttpRequest, start.Limits) {
+	if start.GetProtocolVersion() != 1 || k == nil || p == nil || !clean(k.FsId) || !clean(k.TenantId) || k.FsGeneration < 1 || k.DataAuthEpoch == 0 || !clean(start.OpId) || !clean(p.SubjectId) || !clean(p.SubjectType) || !clean(p.Space) || !validLimits(start.HttpRequest, start.Limits) || !clean(start.HttpRequest.Method) || !strings.HasPrefix(start.HttpRequest.Path, "/") || !clean(start.HttpRequest.Path) {
 		return false
 	}
 	_, e := hex.DecodeString(start.SessionId)
@@ -140,9 +145,18 @@ func (s *Server) Handle(w pb.AGSGateway_HandleServer) error {
 	}
 	ctx, cancel := context.WithDeadline(ctx0, deadline)
 	defer cancel()
+	rejectAuthority := func(err error) error {
+		if ctx.Err() != nil {
+			return status.FromContextError(ctx.Err()).Err()
+		}
+		if errors.Is(err, ErrDenied) {
+			return reject(403)
+		}
+		return reject(503)
+	}
 	epoch, e := s.authority.Admit(ctx, proto.Clone(start).(*pb.SessionStart))
 	if e != nil || epoch == 0 {
-		return reject(403)
+		return rejectAuthority(e)
 	}
 	check := func(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
@@ -159,8 +173,8 @@ func (s *Server) Handle(w pb.AGSGateway_HandleServer) error {
 		}
 		return ctx.Err()
 	}
-	if check(ctx) != nil {
-		return reject(403)
+	if err := check(ctx); err != nil {
+		return rejectAuthority(err)
 	}
 	if e = sendFrame(ctx, w, &pb.AGSFrame{Payload: &pb.AGSFrame_Started{Started: &pb.SessionStarted{ProtocolVersion: 1, MetaAuthEpoch: epoch}}}); e != nil {
 		return e
@@ -171,7 +185,7 @@ func (s *Server) Handle(w pb.AGSGateway_HandleServer) error {
 	}
 	defer m.cancel(context.Canceled)
 	op := &Operation{start: start, mux: m, epoch: epoch}
-	if err := s.handle(m.ctx, op); err != nil || m.guard() != nil || !op.res.complete() {
+	if err := s.handle(m.ctx, op); err != nil || m.guard() != nil || !op.res.complete() || !m.drained() {
 		return status.Error(codes.Aborted, "operation aborted")
 	}
 	return m.send(&pb.AGSFrame{Payload: &pb.AGSFrame_Finish{Finish: &pb.SessionFinish{Completed: true}}})

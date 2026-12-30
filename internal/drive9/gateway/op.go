@@ -20,21 +20,33 @@ type RepositoryPolicy interface {
 }
 
 func (op *Operation) bind(ctx context.Context, policy RepositoryPolicy, slot pb.RepoSlot) (*repository, string, error) {
-	if policy == nil || op.mux.guard() != nil {
-		return nil, "", os.ErrPermission
+	if policy == nil {
+		return nil, "", ErrProtocol
+	}
+	if err := op.mux.guard(); err != nil {
+		return nil, "", err
 	}
 	req, e := policy.ResolveRepository(ctx, op.Start(), op.epoch, slot)
-	if e != nil || req == nil || req.Slot != slot {
+	if e != nil {
+		return nil, "", e
+	}
+	if req == nil || req.Slot != slot {
 		return nil, "", os.ErrPermission
 	}
 	req = proto.Clone(req).(*pb.BindRepoRequest)
+	if req.OpId == "" {
+		req.OpId = op.start.OpId
+	}
+	if !validPart(req.Space) || !validPart(req.RepoName) || !clean(req.RepoId) {
+		return nil, "", os.ErrPermission
+	}
 	p := op.start.Principal
 	write := req.Mode == pb.AccessMode_ACCESS_MODE_READ_WRITE
 	action := "read"
 	if write {
 		action = "write"
 	}
-	if req.Space != p.Space || p.ScopedRepoName != "" && p.ScopedRepoName != req.RepoName || !slices.Contains(p.AllowedActions, "read") || !slices.Contains(p.AllowedActions, action) || write && p.WorkspaceReadOnly || req.CreateIfMissing && !slices.Contains(p.AllowedActions, "create") || strings.ContainsAny(req.Space+req.RepoName, "/\\\x00") || req.OpId != "" && req.OpId != op.start.OpId {
+	if req.Space != p.Space || p.ScopedRepoName != "" && p.ScopedRepoName != req.RepoName || !slices.Contains(p.AllowedActions, "read") || !slices.Contains(p.AllowedActions, action) || write && p.WorkspaceReadOnly || req.CreateIfMissing && !slices.Contains(p.AllowedActions, "create") || req.OpId != "" && req.OpId != op.start.OpId {
 		return nil, "", os.ErrPermission
 	}
 	repo, e := op.mux.bind(ctx, req)
@@ -79,7 +91,8 @@ func (op *Operation) Respond(status int, headers map[string]*pb.HeaderValues) er
 		}
 	}
 	op.res.started = true
-	return op.mux.send(&pb.AGSFrame{Payload: &pb.AGSFrame_HttpResponseHead{HttpResponseHead: &pb.HttpResponseHead{StatusCode: int32(status), Headers: headers}}})
+	head := proto.Clone(&pb.HttpResponseHead{StatusCode: int32(status), Headers: headers}).(*pb.HttpResponseHead)
+	return op.mux.send(&pb.AGSFrame{Payload: &pb.AGSFrame_HttpResponseHead{HttpResponseHead: head}})
 }
 
 func (op *Operation) WriteBody(data []byte, final bool) error {
@@ -105,3 +118,7 @@ func (op *Operation) WriteBody(data []byte, final bool) error {
 }
 
 func (r *response) complete() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.finished }
+
+func validPart(s string) bool {
+	return clean(s) && s != "." && s != ".." && !strings.ContainsAny(s, "/\\")
+}

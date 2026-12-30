@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+
 	"sync"
 	"sync/atomic"
 
@@ -49,9 +50,12 @@ func (m *mux) bind(ctx context.Context, req *pb.BindRepoRequest) (*repository, e
 	default:
 		return nil, ErrProtocol
 	}
-	if !m.bound[req.Slot].CompareAndSwap(false, true) {
+	m.bindMu.Lock()
+	defer m.bindMu.Unlock()
+	if m.ending || m.bound[req.Slot] != nil || req.RepoId <= m.lastID {
 		return nil, ErrProtocol
 	}
+	m.lastID = req.RepoId
 	b := proto.Clone(req).(*pb.BindRepoRequest)
 	frame, e := m.exchange(ctx, func(seq uint64) *pb.AGSFrame {
 		b.ReqSeq = seq
@@ -73,6 +77,7 @@ func (m *mux) bind(ctx context.Context, req *pb.BindRepoRequest) (*repository, e
 	if e != nil {
 		return nil, e
 	}
+	m.bound[req.Slot] = r
 	return r, nil
 }
 
@@ -96,7 +101,7 @@ func (r *repository) Close() error {
 }
 
 func (r *repository) Call(ctx context.Context, in *pb.FsRequest) (*pb.FsResponse, error) {
-	if in == nil || in.Op == nil || in.ReqSeq != 0 || in.MutSeq != 0 || in.Slot != 0 {
+	if in == nil || in.Op == nil || !validPayload(in) || in.ReqSeq != 0 || in.MutSeq != 0 || in.Slot != 0 {
 		return nil, ErrProtocol
 	}
 	r.mu.Lock()
@@ -190,9 +195,14 @@ func (r *repository) publish(ctx context.Context, i receive.Intent, source strin
 	}
 	res, e := r.Call(ctx, &pb.FsRequest{Op: &pb.FsRequest_PublishRefs{PublishRefs: op}})
 	if e != nil || res.Errno != 0 || res.ErrorCode != "" || len(res.RefStatuses) != len(i.Updates) {
+		r.m.cancel(receive.ErrUnknown)
 		return nil, errors.Join(receive.ErrUnknown, e)
 	}
-	return validateRefs(i, res.RefStatuses)
+	statuses, err := validateRefs(i, res.RefStatuses)
+	if err != nil {
+		r.m.cancel(err)
+	}
+	return statuses, err
 }
 
 func validateRefs(i receive.Intent, refs []*pb.RefPublishStatus) (map[string]bool, error) {
@@ -209,4 +219,33 @@ func validateRefs(i receive.Intent, refs []*pb.RefPublishStatus) (map[string]boo
 		statuses[u.Ref] = s.Ok
 	}
 	return statuses, nil
+}
+
+// A returning handler must already have joined all its workers.
+func (m *mux) drained() bool {
+	if !m.bindMu.TryLock() {
+		return false
+	}
+	defer m.bindMu.Unlock()
+	m.ending = true
+	for _, r := range m.bound {
+		if r == nil {
+			continue
+		}
+		if !r.closed.Load() || !r.mu.TryLock() {
+			return false
+		}
+		ok := r.failed == nil && len(r.dirty) == 0
+		r.mu.Unlock()
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func validPayload(req *pb.FsRequest) bool {
+	msg := req.ProtoReflect()
+	field := msg.WhichOneof(msg.Descriptor().Oneofs().ByName("op"))
+	return field != nil && msg.Get(field).Message().IsValid()
 }
