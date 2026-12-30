@@ -1,0 +1,112 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+
+	"github.com/ngaut/agent-git-service/internal/drive9/adapter"
+	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
+	"github.com/ngaut/agent-git-service/internal/drive9/native"
+)
+
+// ReadLimits are reserved by the execution group, never selected by the
+// client. BodyBytes bounds the private upload-pack negotiation buffer.
+type ReadLimits struct {
+	UID, GID, IDBytes uint32
+	TmpBytes          uint64
+	BodyBytes         int64
+}
+
+type readRunner func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, uint64, *os.File, *os.File) error
+
+// readHTTP requires a live primary binding. Its owner closes the repository
+// after this call. A partial CGI response must never receive a success EOF.
+func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group native.Group, limits ReadLimits, run readRunner) error {
+	if op == nil || op.mux == nil || op.start.GetScope() == nil || op.start.GetLimits() == nil || pool == nil || group == nil || run == nil || limits.BodyBytes <= 0 || limits.BodyBytes >= int64(^uint(0)>>1) || limits.TmpBytes == 0 {
+		return ErrProtocol
+	}
+	route, err := ParseSmart(op.start)
+	if err != nil {
+		return err
+	}
+	if route.Receive && !route.Discovery || op.start.PushIntent != nil || op.start.HttpRequest.ContentLength > limits.BodyBytes {
+		return ErrProtocol
+	}
+	err = pool.Run(ctx, op.start.Scope.TenantId, group, func(active context.Context) error {
+		stop := context.AfterFunc(active, func() { op.mux.cancel(active.Err()) })
+		defer stop()
+		ep, l, e := op.NativeFiles(active, limits.UID, limits.GID, limits.IDBytes)
+		if e != nil {
+			return e
+		}
+		if l.Writable != 0 {
+			return ErrProtocol
+		}
+		var body bytes.Buffer
+		if !route.Discovery {
+			n, e := io.Copy(&body, io.LimitReader(op, limits.BodyBytes+1))
+			if e != nil {
+				return e
+			}
+			if n > limits.BodyBytes {
+				return ErrProtocol
+			}
+		}
+		req, e := op.cgiRequest(int64(body.Len()))
+		if e != nil {
+			return e
+		}
+		return op.pipeCGI(active, &body, func(c context.Context, in, out *os.File) error { return run(c, req, ep, l, limits.TmpBytes, in, out) })
+	})
+	if err != nil {
+		return err
+	}
+	return op.WriteBody(nil, true)
+}
+
+func (op *Operation) pipeCGI(ctx context.Context, body io.Reader, run func(context.Context, *os.File, *os.File) error) error {
+	in, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	defer w.Close()
+	r, out, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	defer out.Close()
+	active, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(active, func() { r.Close(); w.Close() })
+	defer stop()
+	sent, exited := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := io.Copy(w, body)
+		err = errors.Join(err, w.Close())
+		if err != nil {
+			cancel()
+			op.mux.cancel(err)
+		}
+		sent <- err
+	}()
+	go func() {
+		err := run(active, in, out)
+		in.Close()
+		out.Close()
+		if err != nil {
+			cancel()
+			op.mux.cancel(err)
+		}
+		exited <- err
+	}()
+	err = op.ForwardCGI(r)
+	if err != nil {
+		cancel()
+	}
+	return errors.Join(err, <-sent, <-exited, ctx.Err())
+}

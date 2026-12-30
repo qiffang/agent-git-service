@@ -601,3 +601,12 @@ ags-fuse and Git's HTTP backend with a minimal simulated bare repository.
 It checks upload and receive discovery and protocol v2 ls-refs, including
 the observed HEAD read and absence of parent mounts after each operation.
 It does not exercise receive-pack POST or the Drive9 storage service.
+
+Linux Operation.ReadHTTP takes a live read-only primary binding and a
+fresh execution group from its caller. The group must reserve space for
+the upload-pack negotiation buffer (BodyBytes plus allocation overhead)
+and independently verify teardown. The caller closes the binding afterwards.
+Only discovery and upload-pack may use this path. Both declared and streamed
+negotiation lengths are bounded. CGI output may stream before process exit,
+but final EOF requires successful input delivery, Git exit and group cleanup.
+On error abort the operation without attempting a second response.
