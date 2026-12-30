@@ -119,6 +119,7 @@ func main() {
 	checkPack(ctx, client, start.Scope, start.Limits, "1", "", "mixed")
 	checkPack(ctx, client, start.Scope, start.Limits, "2", "", "atomic")
 	checkPack(ctx, client, start.Scope, start.Limits, "3", "", "unknown")
+	checkPack(ctx, client, start.Scope, start.Limits, "4", "", "denied")
 }
 
 func checkUpload(ctx context.Context, client git.AGSGatewayClient, scope *pb.WorkspaceScope, limits *pb.SessionLimits) {
@@ -166,7 +167,10 @@ func checkPack(ctx context.Context, client git.AGSGatewayClient, scope *pb.Works
 	require(strings.HasPrefix(string(pack), "PACK"))
 	old, oid, ref := strings.Repeat("0", 40), os.Args[3], "refs/heads/topic"
 	packet := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
-	atomic := mode != "mixed"
+	if mode == "denied" {
+		ref = "refs/heads/restricted"
+	}
+	atomic := mode != "mixed" && mode != "denied"
 	caps := "report-status-v2"
 	if atomic {
 		caps += " atomic"
@@ -232,7 +236,7 @@ func checkPack(ctx context.Context, client git.AGSGatewayClient, scope *pb.Works
 	require(op.GetSource() == "proc_receive" && op.Atomic == atomic && q.MutSeq == 1 && q.Slot == b.Slot && q.ReqSeq > b.ReqSeq)
 	reply := &pb.FsResponse{ReqSeq: q.ReqSeq, MutSeq: q.MutSeq}
 	expected := packet("unpack ok\n")
-	if mode == "atomic" || mode == "unknown" {
+	if mode == "atomic" || mode == "unknown" || mode == "denied" {
 		require(len(intent.Refs) == 2 && len(op.Updates) == 0)
 		expected += packet("ng " + ref + " denied\n")
 		if mode == "unknown" {

@@ -130,7 +130,7 @@ func TestDrive9Peer(t *testing.T) {
 	if b, e := exec.CommandContext(ctx, "git", "-C", repo, "for-each-ref").Output(); e != nil || len(b) != 0 {
 		t.Fatal("Git changed refs outside publisher", e)
 	}
-	if a.admitted.Load() != 9 {
+	if a.admitted.Load() != 10 {
 		t.Fatal("unexpected admission count")
 	}
 }
