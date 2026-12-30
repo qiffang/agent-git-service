@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,19 +63,22 @@ type replayEntry struct {
 	until int64
 }
 type replayWindow struct {
-	mu       sync.Mutex
-	seen     map[[32]byte]struct{}
-	queue    []replayEntry
-	last     int64
-	capacity int
+	mu            sync.Mutex
+	seen          map[[32]byte]struct{}
+	queue         []replayEntry
+	last, retired int64
+	capacity      int
 }
 
 func (w *replayWindow) accept(now, stamp int64, key [32]byte) bool {
-	if now < w.last || stamp < now-skewMS || stamp > now+skewMS {
+	if stamp <= w.retired || stamp < now-skewMS || stamp > now+skewMS {
 		return false
 	}
-	w.last = now
+	w.last = max(w.last, now)
 	for len(w.queue) > 0 && w.queue[0].until < now {
+		// After a rollback, never admit a stamp that could belong to an
+		// evicted entry, even if it is inside the wall clock window again.
+		w.retired = max(w.retired, w.queue[0].until-skewMS)
 		delete(w.seen, w.queue[0].key)
 		w.queue = w.queue[1:]
 	}
@@ -85,7 +89,7 @@ func (w *replayWindow) accept(now, stamp int64, key [32]byte) bool {
 		w.seen = make(map[[32]byte]struct{})
 	}
 	w.seen[key] = struct{}{}
-	w.queue = append(w.queue, replayEntry{key, now + 2*skewMS})
+	w.queue = append(w.queue, replayEntry{key, w.last + 2*skewMS})
 	return true
 }
 
@@ -125,7 +129,11 @@ func (s *Server) authenticated(ctx context.Context, binding string) bool {
 		return false
 	}
 	key := sha256.Sum256([]byte(nonce + "|" + binding))
-	s.replay.mu.Lock()
-	defer s.replay.mu.Unlock()
-	return s.replay.accept(time.Now().UnixMilli(), ms, key)
+	window := &s.replay
+	if strings.HasPrefix(binding, "epoch|") {
+		window = &s.epochs
+	}
+	window.mu.Lock()
+	defer window.mu.Unlock()
+	return window.accept(time.Now().UnixMilli(), ms, key)
 }

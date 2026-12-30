@@ -6,9 +6,12 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"io"
 	"math/big"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -25,7 +28,7 @@ func testCertificate(t *testing.T, name string) (tls.Certificate, *x509.CertPool
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{name}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{name}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, pub, key)
 	if err != nil {
 		t.Fatal(err)
@@ -141,13 +144,69 @@ func TestPrivatePlaintext(t *testing.T) {
 	for _, name := range []string{"DRIVE9_GIT_AGS_CA_FILE", "DRIVE9_GIT_AGS_CERT_FILE", "DRIVE9_GIT_AGS_KEY_FILE"} {
 		t.Setenv(name, "")
 	}
-	cfg := TransportFromEnvironment()
+	testDirections(t, TransportFromEnvironment())
+}
+
+func TestConfiguredTLS(t *testing.T) {
+	cert, _ := testCertificate(t, "ags.test")
+	key, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write := func(name, kind string, der []byte) string {
+		path := filepath.Join(dir, name)
+		if e := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}), 0600); e != nil {
+			t.Fatal(e)
+		}
+		return path
+	}
+	crt := write("cert", "CERTIFICATE", cert.Certificate[0])
+	priv := write("key", "PRIVATE KEY", key)
+	t.Setenv("DRIVE9_GIT_AGS_CA_FILE", crt)
+	t.Setenv("DRIVE9_GIT_AGS_CERT_FILE", crt)
+	t.Setenv("DRIVE9_GIT_AGS_KEY_FILE", priv)
+	testDirections(t, TransportFromEnvironment())
+	for mask := 1; mask < 8; mask++ {
+		cfg := Transport{}
+		if mask&1 != 0 {
+			cfg.CAFile = crt
+		}
+		if mask&2 != 0 {
+			cfg.CertFile = crt
+		}
+		if mask&4 != 0 {
+			cfg.KeyFile = priv
+		}
+		address := "localhost:1234"
+		if mask == 7 {
+			address = ""
+		}
+		if _, e := cfg.Endpoints("test", new(auth), func(context.Context, *Operation) error { return nil }, address); e == nil {
+			t.Fatal(mask)
+		}
+	}
+}
+
+func testDirections(t *testing.T, cfg Transport) {
+	t.Helper()
 	verifier, _, a, start := setup(t, func(context.Context, *Operation) error { return nil })
 	backend, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := grpc.NewServer()
+	var clientCreds credentials.TransportCredentials = insecure.NewCredentials()
+	var options []grpc.ServerOption
+	if cfg.CAFile != "" {
+		config, e := cfg.load()
+		if e != nil {
+			t.Fatal(e)
+		}
+		options = append(options, grpc.Creds(credentials.NewTLS(config.Clone())))
+		clientCreds = credentials.NewTLS(config.Clone())
+		verifier.requireTLS = true
+	}
+	g := grpc.NewServer(options...)
 	pb.RegisterDrive9GitBackendServer(g, resultBackend{verifier: verifier})
 	go g.Serve(backend)
 	defer g.Stop()
@@ -167,7 +226,7 @@ func TestPrivatePlaintext(t *testing.T) {
 	}
 	go pair.Listener.Serve(listener)
 	defer pair.Listener.Stop()
-	cc, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	cc, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(clientCreds))
 	if err != nil {
 		t.Fatal(err)
 	}

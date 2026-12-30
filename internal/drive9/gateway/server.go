@@ -33,11 +33,11 @@ type Authority interface {
 type Handler func(context.Context, *Operation) error
 type Server struct {
 	pb.UnimplementedAGSGatewayServer
-	requireTLS bool
-	replay     replayWindow
-	key        []byte
-	authority  Authority
-	handle     Handler
+	requireTLS     bool
+	replay, epochs replayWindow
+	key            []byte
+	authority      Authority
+	handle         Handler
 }
 
 type Operation struct {
@@ -55,7 +55,7 @@ func New(token string, a Authority, h Handler) (*Server, error) {
 	if e != nil {
 		return nil, e
 	}
-	return &Server{replay: replayWindow{capacity: 65536}, key: key, authority: a, handle: h}, nil
+	return &Server{epochs: replayWindow{capacity: 65536}, replay: replayWindow{capacity: 65536}, key: key, authority: a, handle: h}, nil
 }
 
 func clean(id string) bool { return id != "" && !strings.ContainsAny(id, "|\x00\r\n") }

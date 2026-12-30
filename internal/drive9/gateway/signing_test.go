@@ -114,3 +114,29 @@ func TestSigningVectorAndFormat(t *testing.T) {
 		t.Fatal("invalid timestamp consumed replay budget")
 	}
 }
+
+func TestClockRollback(t *testing.T) {
+	w := replayWindow{capacity: 4}
+	a, b, c := [32]byte{1}, [32]byte{2}, [32]byte{3}
+	const now = 1000000
+	if !w.accept(now, now, a) || !w.accept(now-3000, now-3000, b) || w.accept(now-3000, now, a) {
+		t.Fatal("rollback")
+	}
+	if !w.accept(now+120001, now+120001, c) || w.accept(now, now, a) {
+		t.Fatal("retired replay")
+	}
+	if !w.accept(now+119000, now+119000, a) {
+		t.Fatal("fresh after rollback")
+	}
+}
+func TestEpochCapacity(t *testing.T) {
+	s, w, _, st := setup(t, func(context.Context, *Operation) error { return nil })
+	s.replay.capacity = 1
+	if !s.authenticated(w.ctx, st.SessionId+"|t|ws|1") || s.authenticated(signed(t.Context(), s, "other"), "other") {
+		t.Fatal("foreground capacity")
+	}
+	ctx := signed(t.Context(), s, "epoch|c|t|ws|1")
+	if !s.authenticated(ctx, "epoch|c|t|ws|1") || s.authenticated(ctx, "epoch|c|t|ws|1") {
+		t.Fatal("epoch capacity")
+	}
+}

@@ -281,9 +281,11 @@ The optional mode uses a dedicated client CA and TLS 1.3 mutual authentication.
 
 Only the derived signing key stays in the gateway. Every RPC signs the
 millisecond timestamp, random nonce and binding, separated by vertical bars.
-No Bearer value is sent. The local cache admits at most 65,536 nonce/binding
-pairs per instance over 120 seconds, rejects overflow and accepts clock skew
-up to 60 seconds. Durable single-use admission and change ID deduplication
+No Bearer value is sent. Foreground and epoch RPCs have separate instance-local budgets
+of 65,536 nonce/binding pairs each, with at least 120 seconds of retention
+and up to 60 seconds of clock skew. A clock rollback delays eviction.
+Timestamps in a retired window remain unusable even after a large rollback.
+A full budget rejects new calls of its class. Durable single-use admission and change ID deduplication
 must cover replicas and restarts.
 
 The signature covers only the binding and freshness fields. It provides
