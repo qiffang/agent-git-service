@@ -67,7 +67,7 @@ message WorkspaceScope {
 // VerifiedPrincipal carries the Drive9-authenticated caller identity mapped
 // strictly within WorkspaceScope K.
 message VerifiedPrincipal {
-  string subject_type = 1;          // "api_key" | "repo_token" | "oauth" | "workload" | "system_maint"
+  string subject_type = 1;          // "workspace_owner" | "credential_lineage" | "scoped_api_key" | "system_maint"
   string subject_id = 2;            // Immutable principal identifier within Drive9.
   string api_key_id = 3;            // Backing Drive9 API key ID when applicable.
   int32 api_key_version = 4;        // Proven live token version.
@@ -572,7 +572,27 @@ message AssetResponse {
   bool eof = 11;
 }
 
-// ── Cross-DB Auth Epoch Revocation & Crash Recovery RPCs (v4 §10.1 & §11.1) ──
+// ── Workspace Initialization, Cross-DB Auth Epoch Revocation & Crash Recovery RPCs (v4 §10.1 & §11.1) ──
+
+// InitializeWorkspace pre-seeds the 16 ags_perm_gates shards (plus id_sequences
+// and outbox_wakeup) for Workspace K under an authoritative Control-Plane
+// init_generation, or writes an irreversible 16-shard fs_deleted=true tombstone
+// when deleting a Workspace that was never activated. Ordinary user requests
+// (Admit/Check) and CoordinateAuthEpoch NEVER create missing shard rows.
+message InitializeWorkspaceRequest {
+  string change_id = 1;       // Idempotency key (e.g. "init:<fs_gen>:<init_gen>" or "tombstone:<change_id>").
+  string tenant_id = 2;
+  string fs_id = 3;
+  int64 fs_generation = 4;    // Must be >= 1.
+  int64 init_generation = 5;  // Monotonic Control-Plane initialization generation (>= 1).
+  bool tombstone_only = 6;    // True when deleting an uninitialized/initializing Workspace (irreversible fs_deleted=true).
+}
+
+message InitializeWorkspaceResponse {
+  uint64 meta_auth_epoch = 1; // Active meta_auth_epoch (>= 1) after pre-seed or tombstone.
+  bool fs_deleted = 2;        // True if Workspace is tombstoned (never cleared once true).
+  int64 init_generation = 3;  // Persisted max init_generation (>= request init_generation, or higher if superseded).
+}
 
 message CoordinateAuthEpochRequest {
   string change_id = 1;     // Idempotency key for the revocation/policy mutation.
@@ -601,19 +621,4 @@ message QueryOperationResultResponse {
   OperationOutcome outcome = 1;
   repeated RefPublishStatus ref_statuses = 2;
   string error_code = 3;
-}
-
-message InitializeWorkspaceRequest {
-  string change_id = 1;
-  string tenant_id = 2;
-  string fs_id = 3;
-  int64 fs_generation = 4;
-  int64 init_generation = 5;
-  bool tombstone_only = 6;
-}
-
-message InitializeWorkspaceResponse {
-  uint64 meta_auth_epoch = 1;
-  bool fs_deleted = 2;
-  int64 init_generation = 3;
 }
