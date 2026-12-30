@@ -96,7 +96,8 @@ func (op *Operation) bindResolved(ctx context.Context, policy RepositoryPolicy, 
 	if req.Space != p.Space || p.ScopedRepoName != "" && p.ScopedRepoName != req.RepoName || !slices.Contains(p.AllowedActions, "read") || !slices.Contains(p.AllowedActions, action) || write && p.WorkspaceReadOnly || req.CreateIfMissing && !slices.Contains(p.AllowedActions, "create") {
 		return nil, "", os.ErrPermission
 	}
-	if route, err := ParseSmart(op.start); err == nil {
+	route, routeErr := ParseSmart(op.start)
+	if routeErr == nil {
 		if slot != pb.RepoSlot_REPO_SLOT_PRIMARY || route.Repo != req.RepoName || write != (route.Receive && !route.Discovery || req.CreateIfMissing) {
 			return nil, "", os.ErrPermission
 		}
@@ -106,7 +107,7 @@ func (op *Operation) bindResolved(ctx context.Context, policy RepositoryPolicy, 
 			}
 		}
 	}
-	repo, e := op.mux.bind(ctx, req)
+	repo, e := op.mux.bind(ctx, req, routeErr == nil && route.Discovery)
 	return repo, req.Space + "/" + req.RepoName, e
 }
 

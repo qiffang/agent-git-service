@@ -590,3 +590,8 @@ before confirmation, cancellation and any nonzero init exit fail the run.
 The parent waits for both children and the file endpoint. This helper
 requires an external resource reservation and cleanup verification and
 does not implement writable Git, background jobs or admission policy.
+
+During first-push discovery the owner can create a repository in the
+bind request. Validate its write generation, then restrict the bound
+repository, Go filesystem and adapter launch to read-only access for
+the remaining GET. A subsequent receive-pack POST must bind separately.

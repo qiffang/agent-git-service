@@ -81,4 +81,33 @@ func main() {
 		_, e = stream.Recv()
 		require(e == io.EOF)
 	}
+
+	id = strings.Repeat("b", 64)
+	binding, e = git.FormatSessionBinding(id, "t", "ws", 1)
+	check(e)
+	signed, e := git.AttachOutgoingAGSMetadata(ctx, "interop-test-only", binding)
+	check(e)
+	stream, e := client.Handle(signed)
+	check(e)
+	start := &pb.SessionStart{
+		ProtocolVersion: 1, SessionId: id, OpId: "first", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 1, DataAuthEpoch: 2},
+		Principal:   &pb.VerifiedPrincipal{SubjectType: "workspace_owner", SubjectId: "drive9_owner:ws", Space: "space", AllowedActions: []string{"read", "write", "create"}},
+		Limits:      &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli(), MaxFrameBytes: git.DefaultMaxFrameBytes, MaxInflightOps: git.DefaultMaxInflightOps, MaxPushBytes: 4096},
+		HttpRequest: &pb.HttpRequestMeta{Method: "GET", Path: "/space/repo.git/info/refs", RawQuery: "service=git-receive-pack"},
+	}
+	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_Start{Start: start}}))
+	next := func() *pb.AGSFrame { f, e := stream.Recv(); check(e); return f }
+	require(next().GetStarted().GetMetaAuthEpoch() == 9)
+	b := next().GetBindRepo()
+	require(b.GetCreateIfMissing() && b.Mode == pb.AccessMode_ACCESS_MODE_READ_WRITE && b.OpId == "create:first" && b.RepoId == "2" && b.Slot == pb.RepoSlot_REPO_SLOT_PRIMARY)
+	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_BindRepoResponse{BindRepoResponse: &pb.BindRepoResponse{ReqSeq: b.ReqSeq, Slot: b.Slot, WriteGeneration: 1, RootAttr: &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_DIR, LocalNodeId: "root"}}}}))
+	q := next().GetFsRequest()
+	require(q.GetStat().GetRelPath() == "HEAD" && q.MutSeq == 0 && q.ReqSeq > b.ReqSeq && q.Slot == b.Slot)
+	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_FsResponse{FsResponse: &pb.FsResponse{ReqSeq: q.ReqSeq, Attr: &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_FILE, LocalNodeId: "file", Size: 21}}}}))
+	require(next().GetHttpResponseHead().GetStatusCode() == 200)
+	chunk := next().GetHttpResponseChunk()
+	require(chunk.GetEof() && string(chunk.Data) == "discovery")
+	require(next().GetFinish().GetCompleted())
+	_, e = stream.Recv()
+	require(e == io.EOF)
 }

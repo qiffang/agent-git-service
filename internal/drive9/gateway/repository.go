@@ -50,7 +50,7 @@ func nextRepoID(last, id string) bool {
 	return id > last
 }
 
-func (m *mux) bind(ctx context.Context, req *pb.BindRepoRequest) (*repository, error) {
+func (m *mux) bind(ctx context.Context, req *pb.BindRepoRequest, discovery bool) (*repository, error) {
 	if req == nil || req.RepoId == "" || req.Space == "" || req.RepoName == "" || req.ReqSeq != 0 {
 		return nil, ErrProtocol
 	}
@@ -88,6 +88,9 @@ func (m *mux) bind(ctx context.Context, req *pb.BindRepoRequest) (*repository, e
 	if res.RootAttr.GetKind() != pb.NodeKind_NODE_KIND_DIR || res.RootAttr.GetLocalNodeId() == "" || writable && res.WriteGeneration <= 0 || !writable && res.ReadSnapshotGen <= 0 {
 		return nil, ErrProtocol
 	}
+	// On initial push discovery only the bind itself may create a repo.
+	// Both the Go filesystem and the native adapter get a read-only view.
+	writable = writable && !discovery
 	r := &repository{m: m, slot: b.Slot, writable: writable, dirty: map[uint64]bool{}}
 	r.ctx, r.cancel = context.WithCancel(m.ctx)
 	r.fs, e = repofs.New(r.ctx, r, m.frame, writable)

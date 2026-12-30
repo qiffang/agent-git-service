@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -13,6 +14,34 @@ import (
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"google.golang.org/grpc"
 )
+
+type creationPolicy struct{}
+
+func (creationPolicy) ResolveRepository(_ context.Context, _ *pb.SessionStart, _ uint64, slot pb.RepoSlot) (*pb.BindRepoRequest, error) {
+	return &pb.BindRepoRequest{Slot: slot, Space: "space", RepoId: "2", RepoName: "repo", Mode: pb.AccessMode_ACCESS_MODE_READ_WRITE, CreateIfMissing: true, DefaultBranch: "refs/heads/main"}, nil
+}
+
+func checkDiscoveryFiles(ctx context.Context, op *Operation) error {
+	repo, _, err := op.bind(ctx, creationPolicy{}, pb.RepoSlot_REPO_SLOT_PRIMARY)
+	if err != nil {
+		return err
+	}
+	defer repo.Close()
+	_, l, err := op.NativeFiles(ctx, 1000, 1000, 4096)
+	if err != nil || l.Writable != 0 || repo.writable {
+		return ErrProtocol
+	}
+	if _, err = repo.Call(ctx, &pb.FsRequest{Op: &pb.FsRequest_Mkdir{Mkdir: &pb.FsMkdirOp{RelPath: "unexpected"}}}); !errors.Is(err, os.ErrPermission) {
+		return ErrProtocol
+	}
+	if _, err = repo.Filesystem().Stat("HEAD"); err != nil {
+		return err
+	}
+	if err = op.Respond(200, nil); err != nil {
+		return err
+	}
+	return op.WriteBody([]byte("discovery"), true)
+}
 
 // Separate processes avoid registering two copies of ags.v1 in one Go binary.
 func TestDrive9Peer(t *testing.T) {
@@ -26,6 +55,9 @@ func TestDrive9Peer(t *testing.T) {
 	}
 	a := new(auth)
 	s, err := New("interop-test-only", a, func(ctx context.Context, op *Operation) error {
+		if op.start.HttpRequest.Method == "GET" {
+			return checkDiscoveryFiles(ctx, op)
+		}
 		p, e := op.Push(ctx, policy{"repo"})
 		if e != nil {
 			return e
@@ -61,7 +93,27 @@ func TestDrive9Peer(t *testing.T) {
 	if b, e := cmd.CombinedOutput(); e != nil {
 		t.Fatalf("%v: %s", e, b)
 	}
-	if a.admitted.Load() != 1 {
+	if a.admitted.Load() != 2 {
 		t.Fatal("unexpected admission count")
+	}
+}
+
+func TestFirstDiscoveryIsReadOnlyAfterBind(t *testing.T) {
+	s, w, _, st := setup(t, checkDiscoveryFiles)
+	st.HttpRequest = discovery().HttpRequest
+	st.HttpRequest.Path = "/space/repo.git/info/refs"
+	st.Principal = discovery().Principal
+	st.Principal.Space = "space"
+	st.Principal.ScopedRepoName = "repo"
+	st.Limits.MaxFrameBytes = 4096
+	done := run(s, w)
+	w.bindReply(t, pb.RepoSlot_REPO_SLOT_PRIMARY)
+	q := w.next(t).GetFsRequest()
+	if q.GetStat().GetRelPath() != "HEAD" || q.MutSeq != 0 {
+		t.Fatal("expected read-only HEAD request")
+	}
+	w.reply(&pb.FsResponse{ReqSeq: q.ReqSeq, Attr: &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_FILE, LocalNodeId: "file", Size: 21}})
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
