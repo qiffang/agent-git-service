@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -58,6 +59,16 @@ func TestAdapterChild(t *testing.T) {
 		os.Exit(16)
 	}
 	ack.Close()
+	if mode == "blocked" {
+		go func() {
+			_, _ = adapter.NewRoot(context.Background(), client, int(launch.Frame), int(launch.IDBytes), false)
+		}()
+		var signal [1]byte
+		if _, err := device.Read(signal[:]); err != nil {
+			os.Exit(18)
+		}
+		conn.Close()
+	}
 	if mode == "disconnect" {
 		conn.Close()
 	}
@@ -146,5 +157,77 @@ func TestAdapterProcess(t *testing.T) {
 				t.Fatal("not reaped")
 			}
 		})
+	}
+}
+
+type delayedFiles struct {
+	rootFiles
+	entered, canceled, drain chan struct{}
+}
+
+func (d *delayedFiles) Call(ctx context.Context, q *pb.FsRequest) (*pb.FsResponse, error) {
+	if d.calls.Load() == 0 {
+		return d.rootFiles.Call(ctx, q)
+	}
+	close(d.entered)
+	<-ctx.Done()
+	close(d.canceled)
+	<-d.drain
+	return nil, ctx.Err()
+}
+
+func TestAdapterLostBeforeCallDrains(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := &delayedFiles{entered: make(chan struct{}), canceled: make(chan struct{}), drain: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(files.drain) })
+	defer release()
+	ep, ticket, err := filepipe.New(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, signal, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer signal.Close()
+	launch := adapter.Launch{Ticket: ticket, Frame: 4096, IDBytes: 100, UID: 1000, GID: 1000}
+	p, err := startAdapter(ctx, device, ep, launch, func(run context.Context) *exec.Cmd {
+		return exec.CommandContext(run, exe, "-test.run=^TestAdapterChild$", "--", "--adapter-test", "blocked")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop()
+	wait := func(ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			t.Fatal("waited for deadline")
+		}
+		if ctx.Err() != nil {
+			t.Fatal(ctx.Err())
+		}
+	}
+	wait(files.entered)
+	if _, err := signal.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	wait(p.Lost())
+	wait(files.canceled)
+	select {
+	case <-p.Done():
+		t.Fatal("returned before drain")
+	default:
+	}
+	release()
+	wait(p.Done())
+	if p.Wait() == nil {
+		t.Fatal("unexpected success")
 	}
 }

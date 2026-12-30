@@ -515,3 +515,8 @@ work on Lost, even when a file call has yet to drain. Stop requests shutdown.
 Done requires both process reaping and file endpoint termination. Wait returns
 the termination reasons, including cancellation and EOF during teardown.
 This helper neither creates a mount nor verifies cleanup of a namespace.
+
+The file endpoint reads independently of the single serial repository
+call. It buffers at most one complete pending request and aborts on
+overflow. EOF cancels the in-flight call and signals Lost immediately.
+A blocked call continues to count towards cleanup until it returns.

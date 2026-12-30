@@ -119,7 +119,7 @@ func startAdapter(ctx context.Context, device *os.File, ep *filepipe.Endpoint, l
 		cancel()
 	})
 	wg.Go(func() {
-		channelErr = ep.Serve(run, conn)
+		channelErr = ep.ServeMonitored(run, conn, cancel)
 		// EOF alone is never a readiness or completion signal.
 		cancel()
 	})

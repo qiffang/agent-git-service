@@ -93,32 +93,68 @@ func ordinary(q *pb.FsRequest) bool {
 }
 
 func (p *Endpoint) Serve(ctx context.Context, c net.Conn) error {
+	return p.ServeMonitored(ctx, c, func() {})
+}
+
+// ServeMonitored signals lost on transport failure even if a repository
+// call is still draining. The callback must not block. ServeMonitored
+// returns only after both the reader and the file call have terminated.
+func (p *Endpoint) ServeMonitored(ctx context.Context, c net.Conn, lost context.CancelFunc) error {
 	if c == nil {
 		return ErrPipe
 	}
 	defer c.Close()
-	if p == nil || p.files == nil || !p.used.CompareAndSwap(false, true) {
+	if lost == nil || p == nil || p.files == nil || !p.used.CompareAndSwap(false, true) {
 		return ErrPipe
 	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(context.Canceled)
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	var t Ticket
 	if _, e := io.ReadFull(c, t[:]); e != nil || subtle.ConstantTimeCompare(t[:], p.ticket[:]) != 1 {
 		return ErrPipe
 	}
-	for seq := uint64(1); seq != 0; seq++ {
-		var q pb.FsRequest
-		if e := read(c, &q); e != nil {
-			return e
+	requests := make(chan *pb.FsRequest, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			q := new(pb.FsRequest)
+			if err := read(c, q); err != nil {
+				cancel(err)
+				lost()
+				return
+			}
+			// Only one adapter call can be outstanding. Keep at most one
+			// complete request queued, even if the peer violates serialization.
+			select {
+			case requests <- q:
+			case <-ctx.Done():
+				return
+			default:
+				cancel(ErrPipe)
+				lost()
+				return
+			}
 		}
-		if !ordinary(&q) || q.ReqSeq != seq {
+	}()
+	defer func() { cancel(context.Canceled); c.Close(); <-done }()
+	for seq := uint64(1); seq != 0; seq++ {
+		var q *pb.FsRequest
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case q = <-requests:
+		}
+		if !ordinary(q) || q.ReqSeq != seq {
 			return ErrPipe
 		}
 		if e := ctx.Err(); e != nil {
 			return e
 		}
 		q.ReqSeq = 0
-		res, e := p.files.Call(ctx, &q)
+		res, e := p.files.Call(ctx, q)
 		if e != nil {
 			return e
 		}
@@ -165,6 +201,8 @@ func (c *Client) Call(ctx context.Context, q *pb.FsRequest) (*pb.FsResponse, err
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(context.Canceled)
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	if c.seq == 0 {
