@@ -142,7 +142,7 @@ func TestPush(t *testing.T) {
 	old, next, ref := strings.Repeat("0", 40), strings.Repeat("1", 40), "refs/heads/main"
 	command := old + " " + next + " " + ref
 	prefix := packet("shallow "+next) + packet(command+"\x00report-status-v2 atomic push-options") + "0000" + packet("a\xff") + "0000"
-	for _, tc := range []string{"ok", "ref", "report", "shallow", "option", "unknown", "conflict", "exit"} {
+	for _, tc := range []string{"ok", "ref", "report", "shallow", "option", "unknown", "conflict", "exit", "other target", "wrong service"} {
 		t.Run(tc, func(t *testing.T) {
 			s, w, _, start := setup(t, func(ctx context.Context, op *Operation) error {
 				push, e := op.Push(ctx, policy{"repo"})
@@ -183,6 +183,10 @@ func TestPush(t *testing.T) {
 			f := &pb.FrozenPushIntent{Atomic: true, ReportStatusV2: true, HasPushOptions: true, PushOptions: [][]byte{[]byte("a\xff")}, ShallowOids: []string{next}, Refs: []*pb.ExpectedRefIntent{{RefName: ref, OldOid: old, NewOid: next}}}
 			start.PushIntent = f
 			switch tc {
+			case "other target":
+				start.HttpRequest.Path = "/space/other.git/git-receive-pack"
+			case "wrong service":
+				start.HttpRequest.Path = "/space/repo.git/git-upload-pack"
 			case "ref":
 				f.Refs[0].RefName += "2"
 			case "report":

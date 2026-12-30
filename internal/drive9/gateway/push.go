@@ -24,6 +24,13 @@ type PushSession struct {
 // Push validates the decompressed prefix before permitting native receive-pack.
 // The returned reader replays that prefix and streams the remaining pack.
 func (op *Operation) Push(ctx context.Context, policy RepositoryPolicy) (*PushSession, error) {
+	if op == nil || op.start == nil || op.mux == nil {
+		return nil, ErrProtocol
+	}
+	route, e := ParseSmart(op.start)
+	if e != nil || !route.Receive || route.Discovery {
+		return nil, ErrProtocol
+	}
 	expected := op.start.PushIntent
 	if expected == nil || op.start.HttpRequest.Method != "POST" || ctx.Err() != nil {
 		return nil, ErrProtocol

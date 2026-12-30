@@ -430,3 +430,9 @@ progress, replace rejection details with a fixed reason and reject fatal
 bands, extra bytes, unsupported status options or contradictory results.
 No response header is emitted until verification succeeds. On failure
 abort transport and reconcile via the original operation ID.
+
+Authority.ResolveRepository is the existing-repository Smart HTTP policy.
+It checks the admitted action, current gate and exact reservation key.
+Only ready records bind. Discovery and upload-pack bind read-only.
+Receive-pack POST requires the frozen intent, matches its commands
+before binding and binds writable without creating a missing repository.

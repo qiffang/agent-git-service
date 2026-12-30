@@ -179,3 +179,32 @@ func (d *discovery) transition(ctx context.Context, committed bool) error {
 	}
 	return e
 }
+
+// ResolveRepository binds an existing Smart HTTP target only. Creating
+// a missing name requires OpenOwnerDiscovery on a separate discovery GET.
+func (a *Authority) ResolveRepository(ctx context.Context, start *pb.SessionStart, epoch uint64, slot pb.RepoSlot) (*pb.BindRepoRequest, error) {
+	route, e := gateway.ParseSmart(start)
+	if e != nil || a == nil || start.Scope == nil || slot != pb.RepoSlot_REPO_SLOT_PRIMARY {
+		return nil, gateway.ErrDenied
+	}
+	write := route.Receive && !route.Discovery
+	if write != (start.PushIntent != nil) || write && len(start.PushIntent.Refs) == 0 {
+		return nil, gateway.ErrDenied
+	}
+	d := discovery{a: a, start: start, epoch: epoch, route: route, k: scope{start.Scope.TenantId, start.Scope.FsId}}
+	e = d.gated(ctx, d.lookup)
+	if errors.Is(e, sql.ErrNoRows) {
+		return nil, gateway.ErrDenied
+	}
+	if e != nil {
+		return nil, e
+	}
+	if !d.current.ready {
+		return nil, gateway.ErrDenied
+	}
+	mode := pb.AccessMode_ACCESS_MODE_READ_ONLY
+	if write {
+		mode = pb.AccessMode_ACCESS_MODE_READ_WRITE
+	}
+	return &pb.BindRepoRequest{Slot: slot, Space: route.Space, RepoName: route.Repo, RepoId: strconv.FormatInt(d.current.id, 10), Mode: mode}, nil
+}

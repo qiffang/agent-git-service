@@ -86,6 +86,16 @@ func (op *Operation) bind(ctx context.Context, policy RepositoryPolicy, slot pb.
 	if req.Space != p.Space || p.ScopedRepoName != "" && p.ScopedRepoName != req.RepoName || !slices.Contains(p.AllowedActions, "read") || !slices.Contains(p.AllowedActions, action) || write && p.WorkspaceReadOnly || req.CreateIfMissing && !slices.Contains(p.AllowedActions, "create") {
 		return nil, "", os.ErrPermission
 	}
+	if route, err := ParseSmart(op.start); err == nil {
+		if slot != pb.RepoSlot_REPO_SLOT_PRIMARY || route.Repo != req.RepoName || write != (route.Receive && !route.Discovery || req.CreateIfMissing) {
+			return nil, "", os.ErrPermission
+		}
+		if req.CreateIfMissing {
+			if _, err := OwnerDiscovery(op.start); err != nil {
+				return nil, "", err
+			}
+		}
+	}
 	repo, e := op.mux.bind(ctx, req)
 	return repo, req.Space + "/" + req.RepoName, e
 }

@@ -132,3 +132,71 @@ func TestCreationReservation(t *testing.T) {
 		})
 	}
 }
+
+func TestSmartReadyRepository(t *testing.T) {
+	for _, tc := range []string{"clone", "push discovery", "upload", "push", "missing", "pending", "stale", "disabled", "second slot", "intent on read", "missing intent", "policy denial", "wrong name", "damaged"} {
+		t.Run(tc, func(t *testing.T) {
+			d, f, r, _ := creationSetup(t)
+			row := f.owner
+			row.repo = reservation{id: 10, op: "create:original", ready: true}
+			slot := pb.RepoSlot_REPO_SLOT_PRIMARY
+			intent := &pb.FrozenPushIntent{Refs: []*pb.ExpectedRefIntent{{RefName: "refs/heads/main"}}}
+			switch tc {
+			case "clone":
+				r.HttpRequest.RawQuery = "service=git-upload-pack"
+			case "push", "upload", "missing intent":
+				r.HttpRequest = &pb.HttpRequestMeta{Path: "/gs1/demo.git/git-receive-pack", Method: "POST", HasBody: true, ContentLength: -1}
+				if tc == "upload" {
+					r.HttpRequest.Path = "/gs1/demo.git/git-upload-pack"
+				}
+				if tc == "push" {
+					r.PushIntent = intent
+				}
+			case "wrong name":
+				r.HttpRequest.Path = "/gs1/other.git/info/refs"
+			case "policy denial":
+				f.fail = "session-denied"
+			case "intent on read":
+				r.PushIntent = intent
+			case "missing":
+				row.repo = reservation{}
+			case "pending":
+				row.repo.ready = false
+			case "damaged":
+				row.repo.id = -1
+			case "stale":
+				row.epoch++
+			case "disabled":
+				row.enabled = false
+			case "second slot":
+				slot = pb.RepoSlot_REPO_SLOT_SECONDARY_SRC
+			}
+			before := *row
+			q, e := d.a.ResolveRepository(t.Context(), r, 7, slot)
+			if before != *row {
+				t.Fatal("changed reservation")
+			}
+			switch tc {
+			case "clone", "push discovery", "upload", "push":
+				if e != nil || q.RepoId != "10" || q.Space != "gs1" || q.RepoName != "demo" || q.CreateIfMissing || q.Slot != slot {
+					t.Fatal(q, e)
+				}
+				want := pb.AccessMode_ACCESS_MODE_READ_ONLY
+				if tc == "push" {
+					want = pb.AccessMode_ACCESS_MODE_READ_WRITE
+				}
+				if q.Mode != want {
+					t.Fatal(q)
+				}
+			case "damaged":
+				if !errors.Is(e, errState) {
+					t.Fatal(e)
+				}
+			default:
+				if q != nil || !errors.Is(e, gateway.ErrDenied) {
+					t.Fatal(q, e)
+				}
+			}
+		})
+	}
+}
