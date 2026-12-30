@@ -59,10 +59,15 @@ func (op *Operation) CGIEnvironment(length int64) ([]string, error) {
 			return nil, ErrProtocol
 		}
 		protocol = values.Values[0]
-		switch protocol {
-		case "version=0", "version=1", "version=2":
-		default:
+		// Git negotiates colon-separated extra parameters, including
+		// extensions that this gateway does not know about.
+		if len(protocol) == 0 || len(protocol) > 8192 {
 			return nil, ErrProtocol
+		}
+		for i := 0; i < len(protocol); i++ {
+			if protocol[i] < 0x20 || protocol[i] == 0x7f {
+				return nil, ErrProtocol
+			}
 		}
 	}
 	if !r.Discovery && !contentType {

@@ -3,11 +3,13 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 )
@@ -15,10 +17,10 @@ import (
 func TestCGIEnvironment(t *testing.T) {
 	st := discovery()
 	st.Limits = &pb.SessionLimits{MaxPushBytes: 100}
-	st.HttpRequest.Headers = map[string]*pb.HeaderValues{"Authorization": {Values: []string{"private"}}, "Cookie": {Values: []string{"private"}}, "Git-Protocol": {Values: []string{"version=2"}}}
+	st.HttpRequest.Headers = map[string]*pb.HeaderValues{"Authorization": {Values: []string{"private"}}, "Cookie": {Values: []string{"private"}}, "Git-Protocol": {Values: []string{"version=2:review-test=x"}}}
 	op := &Operation{start: st}
 	env, e := op.CGIEnvironment(0)
-	if e != nil || strings.Contains(strings.Join(env, " "), "private") || !slices.Contains(env, "HTTP_GIT_PROTOCOL=version=2") || !slices.Contains(env, "PATH_INFO=/repo.git/info/refs") {
+	if e != nil || strings.Contains(strings.Join(env, " "), "private") || !slices.Contains(env, "HTTP_GIT_PROTOCOL=version=2:review-test=x") || !slices.Contains(env, "PATH_INFO=/repo.git/info/refs") {
 		t.Fatal(e, env)
 	}
 	st.HttpRequest.Method = "POST"
@@ -121,7 +123,7 @@ func TestLocalCGIUploadPackV2(t *testing.T) {
 	st.Limits = &pb.SessionLimits{MaxPushBytes: 100}
 	st.HttpRequest = &pb.HttpRequestMeta{Method: "POST", Path: "/gs1/demo.git/git-upload-pack", ContentLength: int64(len(request)), HasBody: true, Headers: map[string]*pb.HeaderValues{
 		"Content-Type": {Values: []string{"application/x-git-upload-pack-request"}},
-		"Git-Protocol": {Values: []string{"version=2"}},
+		"Git-Protocol": {Values: []string{"version=2:review-test=x"}},
 	}}
 	op := &Operation{start: st}
 	env, e := op.CGIEnvironment(int64(len(request)))
@@ -135,5 +137,56 @@ func TestLocalCGIUploadPackV2(t *testing.T) {
 	out, e := cmd.Output()
 	if e != nil || !bytes.Contains(out, []byte("Content-Type: application/x-git-upload-pack-result")) || !bytes.HasSuffix(out, []byte("0000")) {
 		t.Fatal(e, string(out))
+	}
+}
+
+func TestCGIProtocolParameters(t *testing.T) {
+	st := discovery()
+	st.Limits = &pb.SessionLimits{MaxPushBytes: 100}
+	op := &Operation{start: st}
+	for _, value := range []string{"version=2:review-test=x", "future:version=2", strings.Repeat("a", 8192)} {
+		st.HttpRequest.Headers = map[string]*pb.HeaderValues{"git-protocol": {Values: []string{value}}}
+		env, e := op.CGIEnvironment(0)
+		if e != nil || !slices.Contains(env, "HTTP_GIT_PROTOCOL="+value) {
+			t.Fatal(e)
+		}
+	}
+	st.HttpRequest.Headers["Git-Protocol"] = &pb.HeaderValues{Values: []string{"version=2"}}
+	if _, e := op.CGIEnvironment(0); e != ErrProtocol {
+		t.Fatal(e)
+	}
+	for _, values := range [][]string{nil, {""}, {"version=2", "version=1"}, {"x\x00"}, {"x\t"}, {"x\r"}, {"x\n"}, {"x\x7f"}, {strings.Repeat("a", 8193)}} {
+		st.HttpRequest.Headers = map[string]*pb.HeaderValues{"Git-Protocol": {Values: values}}
+		if _, e := op.CGIEnvironment(0); e != ErrProtocol {
+			t.Fatal(e)
+		}
+	}
+}
+
+func TestCGIFailedBodyDoesNotFinish(t *testing.T) {
+	s, w, _, st := setup(t, func(_ context.Context, op *Operation) error {
+		src := io.MultiReader(strings.NewReader("Content-Type: application/x-git-receive-pack-advertisement\r\n\r\n12345678"), iotest.ErrReader(io.ErrUnexpectedEOF))
+		e := op.ForwardCGI(src)
+		if e != io.ErrUnexpectedEOF {
+			t.Fatal(e)
+		}
+		return e
+	})
+	st.Principal = discovery().Principal
+	st.HttpRequest = discovery().HttpRequest
+	if e := s.Handle(w); e == nil {
+		t.Fatal("accepted truncated body")
+	}
+	if w.next(t).GetHttpResponseHead().GetStatusCode() != 200 {
+		t.Fatal("missing head")
+	}
+	for _, want := range []string{"1234", "5678"} {
+		b := w.next(t).GetHttpResponseChunk()
+		if string(b.GetData()) != want || b.GetEof() {
+			t.Fatal(b)
+		}
+	}
+	if len(w.out) != 0 {
+		t.Fatal("extra frames")
 	}
 }
