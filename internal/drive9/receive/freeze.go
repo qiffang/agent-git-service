@@ -27,6 +27,7 @@ func Freeze(body io.Reader) (Intent, io.Reader, error) {
 				if _, err := parse(oid + " " + zero + " refs/heads/check"); err != nil {
 					return Intent{}, nil, err
 				}
+				i.ShallowOIDs = append(i.ShallowOIDs, oid)
 				continue
 			}
 			cmd, fields, found := strings.Cut(line, "\x00")
@@ -39,6 +40,7 @@ func Freeze(body io.Reader) (Intent, io.Reader, error) {
 				switch feature {
 				case "report-status", "report-status-v2":
 					report = true
+					i.ReportV2 = i.ReportV2 || feature == "report-status-v2"
 				case "atomic":
 					i.Atomic = true
 				case "push-options":

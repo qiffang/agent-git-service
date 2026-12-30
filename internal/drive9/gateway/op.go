@@ -1,0 +1,107 @@
+package gateway
+
+import (
+	"context"
+	"golang.org/x/net/http/httpguts"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/gitstore"
+	"google.golang.org/protobuf/proto"
+)
+
+// RepositoryPolicy resolves immutable identifiers from the metadata authority.
+// Client-selected identifiers must not be passed to BindRepo directly.
+type RepositoryPolicy interface {
+	ResolveRepository(context.Context, *pb.SessionStart, uint64, pb.RepoSlot) (*pb.BindRepoRequest, error)
+}
+
+func (op *Operation) bind(ctx context.Context, policy RepositoryPolicy, slot pb.RepoSlot) (*repository, string, error) {
+	if policy == nil || op.mux.guard() != nil {
+		return nil, "", os.ErrPermission
+	}
+	req, e := policy.ResolveRepository(ctx, op.Start(), op.epoch, slot)
+	if e != nil || req == nil || req.Slot != slot {
+		return nil, "", os.ErrPermission
+	}
+	req = proto.Clone(req).(*pb.BindRepoRequest)
+	p := op.start.Principal
+	write := req.Mode == pb.AccessMode_ACCESS_MODE_READ_WRITE
+	action := "read"
+	if write {
+		action = "write"
+	}
+	if req.Space != p.Space || p.ScopedRepoName != "" && p.ScopedRepoName != req.RepoName || !slices.Contains(p.AllowedActions, action) || write && p.WorkspaceReadOnly || req.CreateIfMissing && !slices.Contains(p.AllowedActions, "create") || strings.ContainsAny(req.Space+req.RepoName, "/\\\x00") || req.OpId != "" && req.OpId != op.start.OpId {
+		return nil, "", os.ErrPermission
+	}
+	repo, e := op.mux.bind(ctx, req)
+	return repo, req.Space + "/" + req.RepoName, e
+}
+
+func (op *Operation) Repository(ctx context.Context, policy RepositoryPolicy, slot pb.RepoSlot) (*gitstore.RepoSession, error) {
+	repo, name, e := op.bind(ctx, policy, slot)
+	if e != nil {
+		return nil, e
+	}
+	session, e := gitstore.BindRepository(name, repo)
+	if e != nil {
+		repo.Close()
+	}
+	return session, e
+}
+
+type response struct {
+	mu                sync.Mutex
+	started, finished bool
+}
+
+func (op *Operation) Respond(status int, headers map[string]*pb.HeaderValues) error {
+	op.res.mu.Lock()
+	defer op.res.mu.Unlock()
+	if op.res.started || status < 200 || status > 599 {
+		return ErrProtocol
+	}
+	for name, h := range headers {
+		if !httpguts.ValidHeaderFieldName(name) || h == nil {
+			return ErrProtocol
+		}
+		switch strings.ToLower(name) {
+		case "connection", "transfer-encoding", "upgrade", "trailer", "keep-alive", "proxy-connection":
+			return ErrProtocol
+		}
+		for _, v := range h.Values {
+			if !httpguts.ValidHeaderFieldValue(v) {
+				return ErrProtocol
+			}
+		}
+	}
+	op.res.started = true
+	return op.mux.send(&pb.AGSFrame{Payload: &pb.AGSFrame_HttpResponseHead{HttpResponseHead: &pb.HttpResponseHead{StatusCode: int32(status), Headers: headers}}})
+}
+
+func (op *Operation) WriteBody(data []byte, final bool) error {
+	op.res.mu.Lock()
+	defer op.res.mu.Unlock()
+	if !op.res.started || op.res.finished {
+		return ErrProtocol
+	}
+	for len(data) > 0 || final {
+		n := min(op.mux.frame, len(data))
+		end := final && n == len(data)
+		e := op.mux.send(&pb.AGSFrame{Payload: &pb.AGSFrame_HttpResponseChunk{HttpResponseChunk: &pb.HttpResponseChunk{Data: append([]byte(nil), data[:n]...), Eof: end}}})
+		if e != nil {
+			return e
+		}
+		if end {
+			op.res.finished = true
+			break
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+func (r *response) complete() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.finished }

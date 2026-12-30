@@ -228,3 +228,23 @@ Append offsets come from the server. A Go directory listing fails explicitly
 above 65,536 entries (128 entries per page, 255 bytes per name, cursor up to
 4096 bytes). This initial memory budget requires compatibility testing before
 deployment. The adapter never returns a truncated listing as complete.
+
+### internal/drive9/gateway
+
+The AGS Handle stream pairs one verified mTLS peer and signed binding with
+one operation. Configure a dedicated client CA for Drive9. Authority must
+persist single-use admission and enforce the metadata epoch. RepositoryPolicy
+returns authorized immutable repository identities within that scope.
+Handlers own completion of all work and must respect cancellation. They must
+use Push for decompressed receive-pack POST bodies and enforce branch policy
+before publication. Raw transport errors abort the operation. Unknown
+publication requires a durable result lookup before further action.
+
+One receiver services four body credits independently from one serialized
+request/reply lane for both repository slots. Mutation IDs advance across
+slots. A writable handle must close successfully before publication.
+Each slot binds once. The handler must close its sessions before returning,
+emit one final HTTP chunk, and propagate every send error. A completed stream
+indicates successful transport only. Publication depends on per-ref results.
+No production authority, process launcher or public listener is installed by
+this package.

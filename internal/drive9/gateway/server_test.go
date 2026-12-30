@@ -1,0 +1,245 @@
+package gateway
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"io"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
+)
+
+type auth struct {
+	admitted atomic.Int32
+	revoked  atomic.Bool
+}
+
+func (a *auth) Admit(context.Context, *pb.SessionStart) (uint64, error) {
+	a.admitted.Add(1)
+	return 9, nil
+}
+
+func (a *auth) Check(ctx context.Context, s *pb.SessionStart, v uint64) error {
+	if a.revoked.Load() || v != 9 || s.Scope.FsId != "ws" {
+		return ErrProtocol
+	}
+	return ctx.Err()
+}
+
+func (a *auth) Bump(context.Context, *pb.CoordinateAuthEpochRequest) (*pb.CoordinateAuthEpochResponse, error) {
+	return &pb.CoordinateAuthEpochResponse{MetaAuthEpoch: 10}, nil
+}
+
+type wire struct {
+	grpc.ServerStream
+	ctx context.Context
+	in  chan *pb.ServerFrame
+	out chan *pb.AGSFrame
+}
+
+func (w *wire) Context() context.Context { return w.ctx }
+
+func (w *wire) Recv() (*pb.ServerFrame, error) {
+	select {
+	case f := <-w.in:
+		return f, nil
+	case <-w.ctx.Done():
+		return nil, w.ctx.Err()
+	}
+}
+
+func (w *wire) Send(f *pb.AGSFrame) error {
+	select {
+	case w.out <- f:
+		return nil
+	case <-w.ctx.Done():
+		return w.ctx.Err()
+	}
+}
+
+func (w *wire) body(data string, end bool) {
+	w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_HttpBody{HttpBody: &pb.HttpBodyChunk{Data: []byte(data), Eof: end}}}
+}
+
+func signed(ctx context.Context, s *Server, binding string) context.Context {
+	mac := hmac.New(sha256.New, s.key)
+	mac.Write([]byte(binding))
+	ctx = peer.NewContext(ctx, &peer.Peer{AuthInfo: credentials.TLSInfo{State: tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{}}}}}})
+	return metadata.NewIncomingContext(ctx, metadata.Pairs("authorization", "Bearer test", "x-drive9-ags-binding", binding, "x-drive9-ags-signature", hex.EncodeToString(mac.Sum(nil))))
+}
+
+func setup(t *testing.T, h Handler) (*Server, *wire, *auth, *pb.SessionStart) {
+	t.Helper()
+	a := new(auth)
+	s, e := New("test", a, h)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	t.Cleanup(cancel)
+	id := strings.Repeat("a", 64)
+	w := &wire{ctx: signed(ctx, s, id+"|t|ws|1"), in: make(chan *pb.ServerFrame, 16), out: make(chan *pb.AGSFrame, 16)}
+	start := &pb.SessionStart{ProtocolVersion: 1, SessionId: id, OpId: "o", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 1, DataAuthEpoch: 2}, Principal: &pb.VerifiedPrincipal{SubjectType: "oauth", SubjectId: "user", Space: "space", AllowedActions: []string{"read", "write"}}, Limits: &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli(), MaxFrameBytes: 4, MaxInflightOps: 8, MaxPushBytes: 32}, HttpRequest: &pb.HttpRequestMeta{Method: "POST", Path: "/x", HasBody: true, ContentLength: 4}}
+	w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_Start{Start: start}}
+	return s, w, a, start
+}
+
+func TestRejectBeforeAdmission(t *testing.T) {
+	for _, tc := range []string{"bad version", "bad limit", "wrong generation", "expired", "no tls", "duplicate", "bad signature", "bad id"} {
+		t.Run(tc, func(t *testing.T) {
+			s, w, a, start := setup(t, func(context.Context, *Operation) error { panic("handler entered") })
+			switch tc {
+			case "bad version":
+				start.ProtocolVersion++
+			case "bad limit":
+				start.Limits.MaxInflightOps = 9
+			case "wrong generation":
+				start.Scope.FsGeneration++
+			case "expired":
+				start.Limits.DeadlineUnixMs = 0
+			case "no tls":
+				w.ctx = peer.NewContext(w.ctx, &peer.Peer{})
+			case "duplicate", "bad signature":
+				md, _ := metadata.FromIncomingContext(w.ctx)
+				if tc == "duplicate" {
+					md.Append("authorization", "Bearer test")
+				} else {
+					md.Set("x-drive9-ags-signature", "invalid")
+				}
+				w.ctx = metadata.NewIncomingContext(w.ctx, md)
+			case "bad id":
+				start.Scope.TenantId = "a|b"
+			}
+			if err := s.Handle(w); err != nil || a.admitted.Load() != 0 || len(w.out) != 1 || (<-w.out).GetRejected() == nil {
+				t.Fatal(tc, err)
+			}
+		})
+	}
+}
+
+func TestEpochBinding(t *testing.T) {
+	s, w, _, _ := setup(t, func(context.Context, *Operation) error { return nil })
+	req := &pb.CoordinateAuthEpochRequest{ChangeId: "c", TenantId: "t", FsId: "ws", FsGeneration: 1, BumpMetaEpoch: true}
+	if _, e := s.CoordinateAuthEpoch(w.ctx, req); e == nil {
+		t.Fatal("session binding accepted")
+	}
+	ctx := signed(t.Context(), s, "epoch|c|t|ws|1")
+	if out, e := s.CoordinateAuthEpoch(ctx, req); e != nil || out.MetaAuthEpoch != 10 {
+		t.Fatal(out, e)
+	}
+	req.MarkFsDeleted = true
+	if _, e := s.CoordinateAuthEpoch(ctx, req); e == nil {
+		t.Fatal("unconfirmed deletion")
+	}
+}
+
+func TestResponse(t *testing.T) {
+	s, w, _, _ := setup(t, func(ctx context.Context, op *Operation) error {
+		op.Start().Scope.FsId = "other"
+		if op.Start().Scope.FsId != "ws" || op.WriteBody(nil, true) == nil || op.Respond(200, map[string]*pb.HeaderValues{"X": {Values: []string{"a\rb"}}}) == nil {
+			return ErrProtocol
+		}
+		b, e := io.ReadAll(op)
+		if e != nil || string(b) != "abcd" {
+			return ErrProtocol
+		}
+		if op.Respond(200, nil) != nil || op.Respond(200, nil) == nil || op.WriteBody([]byte("12345"), true) != nil || op.WriteBody(nil, true) == nil {
+			return ErrProtocol
+		}
+		return nil
+	})
+	w.body("abcd", true)
+	if e := s.Handle(w); e != nil {
+		t.Fatal(e)
+	}
+	if len(w.out) != 6 || (<-w.out).GetStarted().GetMetaAuthEpoch() != 9 || (<-w.out).GetHttpBodyCredit().GetChunks() != 4 || (<-w.out).GetHttpResponseHead().GetStatusCode() != 200 {
+		t.Fatal("response framing")
+	}
+	b, c := (<-w.out).GetHttpResponseChunk(), (<-w.out).GetHttpResponseChunk()
+	if string(b.Data) != "1234" || b.Eof || string(c.Data) != "5" || !c.Eof || !(<-w.out).GetFinish().GetCompleted() {
+		t.Fatal(b, c)
+	}
+}
+
+func TestAbort(t *testing.T) {
+	for _, tc := range []string{"over credit", "too long", "too short", "cancel", "revoked", "unfinished", "wrong seq", "error after eof"} {
+		t.Run(tc, func(t *testing.T) {
+			var a *auth
+			s, w, authority, _ := setup(t, func(ctx context.Context, op *Operation) error {
+				switch tc {
+				case "over credit", "cancel", "wrong seq":
+					<-ctx.Done()
+					if !errors.Is(context.Cause(ctx), ErrProtocol) && !errors.Is(context.Cause(ctx), context.Canceled) {
+						t.Error(context.Cause(ctx))
+					}
+				case "revoked":
+					a.revoked.Store(true)
+					if op.Respond(200, nil) == nil {
+						t.Error("revoked")
+					}
+				case "unfinished":
+					return op.Respond(200, nil)
+				case "error after eof":
+					op.Respond(200, nil)
+					op.WriteBody(nil, true)
+					return io.ErrUnexpectedEOF
+				default:
+					if _, err := io.ReadAll(op); !errors.Is(err, ErrProtocol) {
+						t.Error(err)
+					}
+				}
+				return nil
+			})
+			a = authority
+			switch tc {
+			case "over credit":
+				for range 5 {
+					w.body("a", false)
+				}
+			case "too long":
+				w.body("12345", true)
+			case "too short":
+				w.body("a", true)
+			case "cancel":
+				w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_Cancel{Cancel: &pb.RevokeOrCancel{}}}
+			case "wrong seq":
+				w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_FsResponse{FsResponse: &pb.FsResponse{ReqSeq: 1}}}
+			}
+			if e := s.Handle(w); e == nil {
+				t.Fatal("accepted")
+			}
+			for len(w.out) > 0 {
+				if (<-w.out).GetFinish() != nil {
+					t.Fatal("finished")
+				}
+			}
+		})
+	}
+}
+
+type failCredit struct{ *wire }
+
+func (f failCredit) Send(frame *pb.AGSFrame) error {
+	if frame.GetHttpBodyCredit() != nil {
+		return io.ErrClosedPipe
+	}
+	return f.wire.Send(frame)
+}
+func TestFailedCredit(t *testing.T) {
+	s, w, _, _ := setup(t, func(context.Context, *Operation) error { panic("handler entered") })
+	if s.Handle(failCredit{w}) == nil {
+		t.Fatal("missing error")
+	}
+}

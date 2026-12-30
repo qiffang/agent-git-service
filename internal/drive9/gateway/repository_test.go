@@ -1,0 +1,213 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/receive"
+)
+
+type policy struct{ name string }
+
+func (p policy) ResolveRepository(_ context.Context, _ *pb.SessionStart, _ uint64, slot pb.RepoSlot) (*pb.BindRepoRequest, error) {
+	return &pb.BindRepoRequest{Slot: slot, Space: "space", RepoId: "repo-id", RepoName: p.name, Mode: pb.AccessMode_ACCESS_MODE_READ_WRITE}, nil
+}
+
+func (w *wire) next(t *testing.T) *pb.AGSFrame {
+	t.Helper()
+	for {
+		select {
+		case f := <-w.out:
+			if f.GetStarted() == nil && f.GetHttpBodyCredit() == nil {
+				return f
+			}
+		case <-w.ctx.Done():
+			t.Fatal("missing frame")
+		}
+	}
+}
+
+func (w *wire) bindReply(t *testing.T, slot pb.RepoSlot) {
+	t.Helper()
+	b := w.next(t).GetBindRepo()
+	if b.GetReqSeq() != 1 || b.GetSlot() != 1 || b.GetRepoId() != "repo-id" {
+		t.Fatal(b)
+	}
+	w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_BindRepoResponse{BindRepoResponse: &pb.BindRepoResponse{ReqSeq: 1, Slot: slot, WriteGeneration: 3, RootAttr: &pb.FileAttr{LocalNodeId: "root", Kind: pb.NodeKind_NODE_KIND_DIR}}}}
+}
+
+func (w *wire) reply(r *pb.FsResponse) {
+	w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_FsResponse{FsResponse: r}}
+}
+
+func run(s *Server, w *wire) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- s.Handle(w) }()
+	return done
+}
+
+func TestSequencing(t *testing.T) {
+	for _, tc := range []string{"ok", "slot", "seq", "mut", "short"} {
+		t.Run(tc, func(t *testing.T) {
+			s, w, _, start := setup(t, func(ctx context.Context, op *Operation) error {
+				if _, _, e := op.bind(ctx, policy{"other"}, 1); e == nil {
+					return errors.New("scope accepted")
+				}
+				if _, _, e := op.bind(ctx, policy{"repo"}, 2); e == nil {
+					return errors.New("secondary write")
+				}
+				r, _, e := op.bind(ctx, policy{"repo"}, 1)
+				if e != nil {
+					return e
+				}
+				defer r.Close()
+				if _, _, e := op.bind(ctx, policy{"repo"}, 1); e == nil {
+					return errors.New("rebind")
+				}
+				requests := []*pb.FsRequest{
+					{Op: &pb.FsRequest_Open{Open: &pb.FsOpenOp{Flags: pb.OpenFlags_OPEN_WRONLY}}},
+					{Op: &pb.FsRequest_WriteAt{WriteAt: &pb.FsWriteAtOp{HandleId: 1, Data: []byte("x")}}},
+					{Op: &pb.FsRequest_Fsync{Fsync: &pb.FsFsyncOp{HandleId: 1}}},
+					{Op: &pb.FsRequest_Close{Close: &pb.FsCloseOp{HandleId: 1}}},
+				}
+				for j, req := range requests {
+					if _, e := r.Call(ctx, req); e != nil {
+						return e
+					}
+					if j == 0 {
+						if _, e := r.Call(ctx, &pb.FsRequest{Op: &pb.FsRequest_PublishRefs{PublishRefs: &pb.FsPublishRefsOp{}}}); e == nil {
+							t.Error("publish with dirty handle")
+						}
+					}
+				}
+				if tc == "short" {
+					if r.failed == nil {
+						t.Error("lost short write")
+					}
+					return ErrProtocol
+				}
+				b, e := io.ReadAll(op)
+				if e != nil || string(b) != "abcd" {
+					return ErrProtocol
+				}
+				if e := op.Respond(200, nil); e != nil {
+					return e
+				}
+				return op.WriteBody(nil, true)
+			})
+			start.Principal.ScopedRepoName = "repo"
+			for j, c := range "abcd" {
+				w.body(string(c), j == 3)
+			}
+			done := run(s, w)
+			if tc == "slot" {
+				w.bindReply(t, 2)
+			} else {
+				w.bindReply(t, 1)
+				for j, mut := range []uint64{1, 2, 0, 3} {
+					q := w.next(t).GetFsRequest()
+					if q.GetReqSeq() != uint64(j+2) || q.Slot != 1 || q.MutSeq != mut {
+						t.Fatal(q)
+					}
+					r := &pb.FsResponse{ReqSeq: q.ReqSeq, MutSeq: mut, HandleId: 1, BytesWritten: 1}
+					switch tc {
+					case "seq":
+						r.ReqSeq++
+					case "mut":
+						r.MutSeq++
+					case "short":
+						r.BytesWritten = 0
+					}
+					w.reply(r)
+					if tc == "seq" || tc == "mut" {
+						break
+					}
+				}
+			}
+			if err := <-done; (err == nil) != (tc == "ok") {
+				t.Fatal(tc, err)
+			}
+		})
+	}
+}
+
+func TestPush(t *testing.T) {
+	packet := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
+	old, next, ref := strings.Repeat("0", 40), strings.Repeat("1", 40), "refs/heads/main"
+	command := old + " " + next + " " + ref
+	prefix := packet("shallow "+next) + packet(command+"\x00report-status-v2 atomic push-options") + "0000" + packet("a\xff") + "0000"
+	for _, tc := range []string{"ok", "ref", "report", "shallow", "option", "unknown"} {
+		t.Run(tc, func(t *testing.T) {
+			s, w, _, start := setup(t, func(ctx context.Context, op *Operation) error {
+				push, e := op.Push(ctx, policy{"repo"})
+				if e != nil {
+					return e
+				}
+				defer push.Close()
+				body, e := io.ReadAll(push.Body)
+				if e != nil || string(body) != prefix+"PACK" {
+					return ErrProtocol
+				}
+				hook := packet("version=1\x00atomic push-options") + "0000" + packet(command) + "0000" + packet("a\xff") + "0000"
+				var out bytes.Buffer
+				e = push.Gate.Serve(ctx, strings.NewReader(hook), &out)
+				if tc == "unknown" && !errors.Is(e, receive.ErrUnknown) {
+					t.Errorf("unexpected %v", e)
+				}
+				if e != nil {
+					return e
+				}
+				if !strings.Contains(out.String(), "ok "+ref) {
+					return ErrProtocol
+				}
+				if e := op.Respond(200, nil); e != nil {
+					return e
+				}
+				return op.WriteBody(nil, true)
+			})
+			start.HttpRequest.ContentLength = -1
+			start.Limits.MaxFrameBytes = 512
+			start.Limits.MaxPushBytes = 512
+			f := &pb.FrozenPushIntent{Atomic: true, ReportStatusV2: true, HasPushOptions: true, PushOptions: [][]byte{[]byte("a\xff")}, ShallowOids: []string{next}, Refs: []*pb.ExpectedRefIntent{{RefName: ref, OldOid: old, NewOid: next}}}
+			start.PushIntent = f
+			switch tc {
+			case "ref":
+				f.Refs[0].RefName += "2"
+			case "report":
+				f.ReportStatusV2 = false
+			case "shallow":
+				f.ShallowOids = nil
+			case "option":
+				f.PushOptions = nil
+			}
+			w.body(prefix+"PACK", true)
+			done := run(s, w)
+			if tc == "ok" || tc == "unknown" {
+				w.bindReply(t, 1)
+				q := w.next(t).GetFsRequest()
+				if q.GetPublishRefs().GetSource() != "proc_receive" || q.MutSeq != 1 || !q.GetPublishRefs().Atomic {
+					t.Fatal(q)
+				}
+				st := &pb.RefPublishStatus{RefName: ref, Ok: true, CommittedOid: next}
+				if tc == "unknown" {
+					st.CommittedOid = old
+				}
+				w.reply(&pb.FsResponse{ReqSeq: q.ReqSeq, MutSeq: q.MutSeq, RefStatuses: []*pb.RefPublishStatus{st}})
+			}
+			if e := <-done; (e == nil) != (tc == "ok") {
+				t.Fatal(tc, e)
+			}
+			for len(w.out) > 0 {
+				if (<-w.out).GetBindRepo() != nil {
+					t.Error("bound mismatched push")
+				}
+			}
+		})
+	}
+}

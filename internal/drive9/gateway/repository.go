@@ -1,0 +1,197 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"os"
+	"sync"
+	"sync/atomic"
+
+	"github.com/go-git/go-billy/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/receive"
+	"github.com/ngaut/agent-git-service/internal/drive9/repofs"
+	"github.com/ngaut/agent-git-service/internal/gitstore"
+	"google.golang.org/protobuf/proto"
+)
+
+type repository struct {
+	ctx      context.Context
+	cancel   context.CancelFunc
+	m        *mux
+	slot     pb.RepoSlot
+	writable bool
+	fs       *repofs.FS
+	closed   atomic.Bool
+	mu       sync.Mutex
+	dirty    map[uint64]bool
+	failed   error
+}
+
+var _ gitstore.RepositoryStream = (*repository)(nil)
+
+func (m *mux) bind(ctx context.Context, req *pb.BindRepoRequest) (*repository, error) {
+	if req == nil || req.RepoId == "" || req.Space == "" || req.RepoName == "" || req.ReqSeq != 0 {
+		return nil, ErrProtocol
+	}
+	writable := req.Mode == pb.AccessMode_ACCESS_MODE_READ_WRITE
+	if !writable && (req.Mode != pb.AccessMode_ACCESS_MODE_READ_ONLY || req.CreateIfMissing) {
+		return nil, ErrProtocol
+	}
+	switch req.Slot {
+	case pb.RepoSlot_REPO_SLOT_PRIMARY:
+	case pb.RepoSlot_REPO_SLOT_SECONDARY_SRC:
+		if writable {
+			return nil, ErrProtocol
+		}
+	default:
+		return nil, ErrProtocol
+	}
+	if !m.bound[req.Slot].CompareAndSwap(false, true) {
+		return nil, ErrProtocol
+	}
+	b := proto.Clone(req).(*pb.BindRepoRequest)
+	frame, e := m.exchange(ctx, func(seq uint64) *pb.AGSFrame {
+		b.ReqSeq = seq
+		return &pb.AGSFrame{Payload: &pb.AGSFrame_BindRepo{BindRepo: b}}
+	})
+	if e != nil {
+		return nil, e
+	}
+	res := frame.GetBindRepoResponse()
+	if res.ErrorCode != "" || res.Errno != 0 {
+		return nil, os.ErrPermission
+	}
+	if res.RootAttr.GetKind() != pb.NodeKind_NODE_KIND_DIR || res.RootAttr.GetLocalNodeId() == "" || writable && res.WriteGeneration <= 0 || !writable && res.ReadSnapshotGen <= 0 {
+		return nil, ErrProtocol
+	}
+	r := &repository{m: m, slot: b.Slot, writable: writable, dirty: map[uint64]bool{}}
+	r.ctx, r.cancel = context.WithCancel(m.ctx)
+	r.fs, e = repofs.New(r.ctx, r, m.frame, writable)
+	if e != nil {
+		return nil, e
+	}
+	return r, nil
+}
+
+func (r *repository) Filesystem() billy.Filesystem { return r.fs }
+
+func (r *repository) Check(ctx context.Context, write bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if r.closed.Load() || write && !r.writable {
+		return os.ErrPermission
+	}
+	return r.m.guard()
+}
+
+func (r *repository) Close() error {
+	if r.closed.CompareAndSwap(false, true) {
+		r.cancel()
+	}
+	return nil
+}
+
+func (r *repository) Call(ctx context.Context, in *pb.FsRequest) (*pb.FsResponse, error) {
+	if in == nil || in.Op == nil || in.ReqSeq != 0 || in.MutSeq != 0 || in.Slot != 0 {
+		return nil, ErrProtocol
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	mut := true
+	switch in.Op.(type) {
+	case *pb.FsRequest_Stat, *pb.FsRequest_ReadDir, *pb.FsRequest_ReadLink, *pb.FsRequest_ReadAt, *pb.FsRequest_Result, *pb.FsRequest_Flush, *pb.FsRequest_Fsync:
+		mut = false
+	case *pb.FsRequest_Open:
+		op := in.GetOpen()
+		if op == nil {
+			return nil, ErrProtocol
+		}
+		mut = op.Flags != pb.OpenFlags_OPEN_RDONLY || op.Create || op.Trunc
+	case *pb.FsRequest_Close:
+		mut = r.dirty[in.GetClose().GetHandleId()]
+	case *pb.FsRequest_PublishRefs:
+		if len(r.dirty) > 0 || r.failed != nil {
+			return nil, ErrProtocol
+		}
+	}
+	if e := r.Check(ctx, mut); e != nil {
+		return nil, e
+	}
+	callctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(r.ctx, cancel)
+	defer stop()
+	req := proto.Clone(in).(*pb.FsRequest)
+	frame, e := r.m.exchange(callctx, func(seq uint64) *pb.AGSFrame {
+		req.ReqSeq = seq
+		req.Slot = r.slot
+		if mut {
+			r.m.mut++
+			req.MutSeq = r.m.mut
+		}
+		return &pb.AGSFrame{Payload: &pb.AGSFrame_FsRequest{FsRequest: req}}
+	})
+	if e != nil {
+		r.failed = e
+		return nil, e
+	}
+	res := frame.GetFsResponse()
+	if res.Errno != 0 || res.ErrorCode != "" {
+		switch req.Op.(type) {
+		case *pb.FsRequest_WriteAt, *pb.FsRequest_Flush, *pb.FsRequest_Fsync, *pb.FsRequest_Close, *pb.FsRequest_Truncate:
+			r.failed = ErrProtocol
+		}
+		return res, nil
+	}
+	if req.GetOpen() != nil && mut {
+		if res.HandleId == 0 || r.dirty[res.HandleId] {
+			r.failed = ErrProtocol
+			return nil, ErrProtocol
+		}
+		r.dirty[res.HandleId] = true
+	}
+	if req.GetClose() != nil {
+		delete(r.dirty, req.GetClose().HandleId)
+	}
+	if op := req.GetWriteAt(); op != nil && res.BytesWritten != int64(len(op.Data)) {
+		r.failed = ErrProtocol
+	}
+	return res, nil
+}
+
+func (r *repository) PublishRef(ctx context.Context, ref string, old, next plumbing.Hash) error {
+	statuses, e := r.publish(ctx, receive.Intent{Atomic: true, Updates: []receive.Update{{Old: old.String(), New: next.String(), Ref: ref}}}, "go_commit")
+	if e != nil {
+		return e
+	}
+	if !statuses[ref] {
+		return gitstore.ErrRefChanged
+	}
+	return nil
+}
+
+func (r *repository) publish(ctx context.Context, i receive.Intent, source string) (map[string]bool, error) {
+	op := &pb.FsPublishRefsOp{Source: source, Atomic: i.Atomic, HasPushOptions: i.PushOptions}
+	for _, o := range i.Options {
+		op.PushOptions = append(op.PushOptions, []byte(o))
+	}
+	for _, u := range i.Updates {
+		op.Updates = append(op.Updates, &pb.RefMutation{RefName: u.Ref, OldOid: u.Old, NewOid: u.New})
+	}
+	res, e := r.Call(ctx, &pb.FsRequest{Op: &pb.FsRequest_PublishRefs{PublishRefs: op}})
+	if e != nil || res.Errno != 0 || res.ErrorCode != "" || len(res.RefStatuses) != len(i.Updates) {
+		return nil, errors.Join(receive.ErrUnknown, e)
+	}
+	statuses := map[string]bool{}
+	for j, s := range res.RefStatuses {
+		u := i.Updates[j]
+		if s == nil || s.RefName != u.Ref || s.Ok && s.CommittedOid != u.New {
+			return nil, receive.ErrUnknown
+		}
+		statuses[u.Ref] = s.Ok
+	}
+	return statuses, nil
+}

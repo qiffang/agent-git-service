@@ -25,6 +25,8 @@ type Intent struct {
 	Updates             []Update
 	Atomic, PushOptions bool
 	Options             []string
+	ShallowOIDs         []string
+	ReportV2            bool
 }
 
 // Publish drains file writes and returns durable per-ref outcomes only.
