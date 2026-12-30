@@ -352,7 +352,7 @@ func TestPrivateHTTP(t *testing.T) {
 				defer input.Close()
 				limits := LaunchLimits{TmpBytes: 8 << 20, FileDescriptors: 128}
 				if supervised {
-					done <- supervisedHTTP(ctx, path, files, tc.req, ep, launch, limits, input, output, gate)
+					done <- supervisedHTTP(ctx, path, tc.name == "ls-refs", files, tc.req, ep, launch, limits, input, output, gate)
 					return
 				}
 				done <- runHTTP((*exec.Cmd).Start, nil, ctx, tc.req, ep, launch, limits, input, output, gate)

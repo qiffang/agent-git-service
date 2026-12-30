@@ -714,7 +714,11 @@ TestPrivateHTTP uses the low-level runner when AGS_TEST_CGROUP_PARENT
 is absent. With an exclusively delegated parent, the same read and push
 cases require Pool.Supervise, check both helper PIDs and a third process
 in cgroup.procs during HEAD reads, exclude the test parent, and verify
-leaf removal and slot release. An empty or unusable configured path fails
+leaf removal and slot release. In the supervised ls-refs case the test
+alone opens the init mount namespace via /proc before configuration.
+It requires the slot and FUSE connection to remain live after child exit,
+closes that descriptor at the first cleanup lookup and requires another
+lookup to confirm disappearance. An empty or unusable configured path fails
 the test. The repository and base cleanup group remain test doubles. TestProcessLeaf runs only with AGS_TEST_CGROUP_PARENT
 set to a dedicated writable test parent. It starts and kills a test child
 inside a newly created leaf.
