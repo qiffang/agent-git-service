@@ -87,7 +87,7 @@ func TestNativePushHTTP(t *testing.T) {
 				return e
 			}
 			s, w, _, st := setup(t, func(ctx context.Context, op *Operation) error {
-				return op.pushHTTP(ctx, policy{"repo"}, native.NewPool(), group, limits, runner)
+				return op.pushHTTP(ctx, policy{"repo"}, testNativePool(), group, limits, runner)
 			})
 			st.HttpRequest.Path = "/space/repo.git/git-receive-pack"
 			st.HttpRequest.Headers = map[string]*pb.HeaderValues{"Content-Type": {Values: []string{"application/x-git-receive-pack-request"}}}

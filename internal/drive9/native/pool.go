@@ -15,7 +15,14 @@ var (
 	ErrResidual    = errors.New("native execution cleanup unconfirmed")
 )
 
+// Resources describes a pod budget or a worst-case reservation for one
+// operation. Memory includes tmpfs charges and parent-side buffers.
+type Resources struct {
+	MemoryBytes, Processes, FileDescriptors, TmpBytes, BytesPerSecond uint64
+}
+
 type Pool struct {
+	capacity                                int
 	mu                                      sync.Mutex
 	active, waiting, residual               int
 	draining                                bool
@@ -24,8 +31,31 @@ type Pool struct {
 	queueLimit, cleanupLimit, residualLimit time.Duration
 }
 
-func NewPool() *Pool {
-	return &Pool{queuedByTenant: make(map[string]int), tenants: make(map[string]int), changed: make(chan struct{}), queueLimit: 2 * time.Second, cleanupLimit: 5 * time.Second, residualLimit: 30 * time.Second}
+// NewPool reserves a uniform share per slot. A slot remains charged until
+// verified cleanup, including while its group is quarantined.
+func NewPool(total, perSlot Resources) (*Pool, error) {
+	if perSlot.MemoryBytes == 0 || perSlot.Processes == 0 || perSlot.FileDescriptors == 0 || perSlot.TmpBytes == 0 || perSlot.BytesPerSecond == 0 {
+		return nil, ErrUnavailable
+	}
+	slots := min(uint64(8),
+		total.MemoryBytes/perSlot.MemoryBytes,
+		total.Processes/perSlot.Processes,
+		total.FileDescriptors/perSlot.FileDescriptors,
+		total.TmpBytes/perSlot.TmpBytes,
+		total.BytesPerSecond/perSlot.BytesPerSecond,
+	)
+	if slots == 0 {
+		return nil, ErrUnavailable
+	}
+	return &Pool{
+		capacity:       int(slots),
+		queuedByTenant: make(map[string]int),
+		tenants:        make(map[string]int),
+		changed:        make(chan struct{}),
+		queueLimit:     2 * time.Second,
+		cleanupLimit:   5 * time.Second,
+		residualLimit:  30 * time.Second,
+	}, nil
 }
 func (p *Pool) signal() {
 	close(p.changed)
@@ -34,10 +64,10 @@ func (p *Pool) signal() {
 func (p *Pool) Ready() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return !p.draining
+	return p.capacity > 0 && !p.draining
 }
 func (p *Pool) acquire(ctx context.Context, tenant string) error {
-	if tenant == "" {
+	if p.capacity == 0 || tenant == "" {
 		return ErrUnavailable
 	}
 	deadline := time.Now().Add(p.queueLimit)
@@ -65,7 +95,7 @@ func (p *Pool) acquire(ctx context.Context, tenant string) error {
 		if p.tenants[tenant] >= 2 {
 			return ErrTenantBusy
 		}
-		if p.active < 8 {
+		if p.active < p.capacity {
 			p.active++
 			p.tenants[tenant]++
 			return nil

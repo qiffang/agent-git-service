@@ -204,6 +204,15 @@ commits are session-local. Recovery from a durable intent requires fresh
 authorization and server-side verification.
 
 internal/drive9/native.Pool counts starting, executing and cleaning groups.
+Create one shared pool per pod. NewPool requires explicit pod budgets and
+worst-case per-operation reservations for memory, processes, descriptors,
+tmpfs and bytes per second. Each slot reserves one full share of every
+resource. Capacity is the smallest whole number of shares available across
+those budgets, capped at eight. Zero shares or capacity fail construction.
+Memory must include tmpfs, buffers and overhead. The launcher must enforce
+these limits independently and keep operation settings within the reserved
+share. Pool accounting alone does not enforce kernel or bandwidth limits.
+
 Run consumes one fresh group per operation. Start and the stop methods must
 synchronize on partially initialized resources. Verify must positively establish
 that no processes, mounts, or open connections remain. A cleanup error reserves

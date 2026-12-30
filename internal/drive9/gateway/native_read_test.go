@@ -70,7 +70,7 @@ func TestNativeReadHTTP(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()
 			called := false
-			err := op.readHTTP(ctx, native.NewPool(), group, ReadLimits{UID: 1001, GID: 1002, IDBytes: 8192, TmpBytes: 1 << 20, BodyBytes: 4}, func(_ context.Context, req native.CGI, ep *filepipe.Endpoint, l adapter.Launch, tmp uint64, in, out *os.File) error {
+			err := op.readHTTP(ctx, testNativePool(), group, ReadLimits{UID: 1001, GID: 1002, IDBytes: 8192, TmpBytes: 1 << 20, BodyBytes: 4}, func(_ context.Context, req native.CGI, ep *filepipe.Endpoint, l adapter.Launch, tmp uint64, in, out *os.File) error {
 				called = true
 				data, e := io.ReadAll(in)
 				if e != nil || string(data) != want || req.Length != int64(len(want)) || req.Discovery != (want == "") || req.Receive != req.Discovery || ep == nil || l.Writable != 0 || tmp != 1<<20 {
@@ -140,7 +140,7 @@ func TestCapacityResponse(t *testing.T) {
 func TestBusyPushBeforeBind(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	pool := native.NewPool()
+	pool := testNativePool()
 	entered := make(chan struct{}, 2)
 	done := make(chan error, 2)
 	release := make(chan struct{})
@@ -185,4 +185,14 @@ func TestBusyPushBeforeBind(t *testing.T) {
 	if w.next(t).GetHttpResponseHead().GetStatusCode() != 429 || !w.next(t).GetHttpResponseChunk().GetEof() || !w.next(t).GetFinish().GetCompleted() {
 		t.Fatal("missing capacity response")
 	}
+}
+
+func testNativePool() *native.Pool {
+	total := native.Resources{MemoryBytes: 8 << 30, Processes: 256, FileDescriptors: 1024, TmpBytes: 8 << 20, BytesPerSecond: 8 << 20}
+	slot := native.Resources{MemoryBytes: 1 << 30, Processes: 32, FileDescriptors: 128, TmpBytes: 1 << 20, BytesPerSecond: 1 << 20}
+	p, err := native.NewPool(total, slot)
+	if err != nil {
+		panic(err)
+	}
+	return p
 }

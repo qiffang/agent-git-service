@@ -18,7 +18,7 @@ type starting struct {
 func (g *starting) Start(context.Context) error { close(g.entered); <-g.proceed; return nil }
 func TestCanceledStartup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p := NewPool()
+		p := testNativePool()
 		g := &starting{entered: make(chan struct{}), proceed: make(chan struct{})}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -54,7 +54,7 @@ func TestCanceledStartup(t *testing.T) {
 }
 func TestQueueCapacity(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p := NewPool()
+		p := testNativePool()
 		for n := range 8 {
 			if e := p.acquire(t.Context(), fmt.Sprint(n)); e != nil {
 				t.Fatal(e)
@@ -87,7 +87,7 @@ func TestQueueCapacity(t *testing.T) {
 
 func TestTenantQueueAndDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p := NewPool()
+		p := testNativePool()
 		for n := range 8 {
 			if err := p.acquire(t.Context(), fmt.Sprint(n)); err != nil {
 				t.Fatal(err)
@@ -114,7 +114,7 @@ func TestTenantQueueAndDeadline(t *testing.T) {
 		}
 	})
 	synctest.Test(t, func(t *testing.T) {
-		p := NewPool()
+		p := testNativePool()
 		g := &group{pipes: make(chan struct{})}
 		unknown := errors.New("lost result")
 		start := time.Now()

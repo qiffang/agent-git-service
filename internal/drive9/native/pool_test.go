@@ -39,7 +39,7 @@ func (g *group) Verify() error {
 }
 func success(context.Context) error { return nil }
 func TestAdmission(t *testing.T) {
-	p := NewPool()
+	p := testNativePool()
 	p.queueLimit = 20 * time.Millisecond
 	for _, k := range []string{"a", "a", "b", "b", "c", "c", "d", "d"} {
 		if err := p.acquire(t.Context(), k); err != nil {
@@ -63,7 +63,7 @@ func TestAdmission(t *testing.T) {
 	}
 }
 func TestFailedStartAndResidual(t *testing.T) {
-	p := NewPool()
+	p := testNativePool()
 	g := &group{startErr: context.Canceled}
 	if err := p.Run(t.Context(), "a", g, success); !errors.Is(err, g.startErr) || g.stopped.Load() != 3 || p.active != 0 {
 		t.Fatal(err)
@@ -78,7 +78,7 @@ func TestFailedStartAndResidual(t *testing.T) {
 	}
 }
 func TestBlockedCleanup(t *testing.T) {
-	p := NewPool()
+	p := testNativePool()
 	p.cleanupLimit = 50 * time.Millisecond
 	g := &group{block: make(chan struct{}), pipes: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -118,7 +118,7 @@ func TestCapacityErrorAfterAdmission(t *testing.T) {
 				g.verifyErr = cause
 			}
 			called := false
-			err := NewPool().Run(t.Context(), "t", g, func(context.Context) error {
+			err := testNativePool().Run(t.Context(), "t", g, func(context.Context) error {
 				called = true
 				if stage == "operation" {
 					return cause
@@ -129,5 +129,58 @@ func TestCapacityErrorAfterAdmission(t *testing.T) {
 				t.Fatal(stage, err, called)
 			}
 		}
+	}
+}
+
+func testNativePool() *Pool {
+	total := Resources{MemoryBytes: 8 << 30, Processes: 256, FileDescriptors: 1024, TmpBytes: 8 << 20, BytesPerSecond: 8 << 20}
+	slot := Resources{MemoryBytes: 1 << 30, Processes: 32, FileDescriptors: 128, TmpBytes: 1 << 20, BytesPerSecond: 1 << 20}
+	p, err := NewPool(total, slot)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+func TestPoolBudget(t *testing.T) {
+	total := Resources{19, 19, 19, 19, 19}
+	for _, slot := range []Resources{{5, 1, 1, 1, 1}, {1, 5, 1, 1, 1}, {1, 1, 5, 1, 1}, {1, 1, 1, 5, 1}, {1, 1, 1, 1, 5}} {
+		p, err := NewPool(total, slot)
+		if err != nil || p.capacity != 3 {
+			t.Fatalf("reservation %+v: %v, pool %+v", slot, err, p)
+		}
+	}
+	for _, slot := range []Resources{{0, 1, 1, 1, 1}, {1, 0, 1, 1, 1}, {1, 1, 0, 1, 1}, {1, 1, 1, 0, 1}, {1, 1, 1, 1, 0}, {1, 1, 1, 1, 20}} {
+		if p, err := NewPool(total, slot); err != ErrUnavailable || p != nil {
+			t.Fatalf("accepted %+v", slot)
+		}
+	}
+	max := ^uint64(0)
+	p, err := NewPool(Resources{max, max, max, max, max}, Resources{1, 1, 1, 1, 1})
+	if err != nil || p.capacity != 8 {
+		t.Fatal("pod ceiling", err)
+	}
+	var empty Pool
+	if empty.Ready() || empty.acquire(t.Context(), "a") != ErrUnavailable {
+		t.Fatal("unconfigured pool")
+	}
+}
+
+func TestResidualKeepsBudget(t *testing.T) {
+	slot := Resources{10, 2, 16, 2, 10}
+	p, err := NewPool(slot, slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.queueLimit = 20 * time.Millisecond
+	if err := p.Run(t.Context(), "a", &group{}, success); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Run(t.Context(), "b", &group{verifyErr: errors.New("unconfirmed")}, success); !errors.Is(err, ErrResidual) {
+		t.Fatal(err)
+	}
+	g := &group{}
+	if err := p.Run(t.Context(), "c", g, success); err != ErrUnavailable || g.stopped.Load() != 0 || !p.Ready() {
+		t.Fatal("residual budget reused", err)
 	}
 }

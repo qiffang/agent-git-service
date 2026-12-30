@@ -73,7 +73,7 @@ func TestDrive9Peer(t *testing.T) {
 			return checkPeerUpload(ctx, op, dir)
 		}
 		if op.start.OpId == "pack" {
-			return op.pushHTTP(ctx, policy{"repo"}, native.NewPool(), readGroup{}, ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 4096}, peerPush(dir, socket))
+			return op.pushHTTP(ctx, policy{"repo"}, testNativePool(), readGroup{}, ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 4096}, peerPush(dir, socket))
 		}
 		p, e := op.Push(ctx, policy{"repo"})
 		if e != nil {
@@ -155,7 +155,7 @@ func checkPeerUpload(ctx context.Context, op *Operation, dir string) error {
 		return err
 	}
 	defer r.Close()
-	return op.readHTTP(ctx, native.NewPool(), readGroup{}, ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 4096}, func(c context.Context, q native.CGI, _ *filepipe.Endpoint, l adapter.Launch, _ uint64, in, out *os.File) error {
+	return op.readHTTP(ctx, testNativePool(), readGroup{}, ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 4096}, func(c context.Context, q native.CGI, _ *filepipe.Endpoint, l adapter.Launch, _ uint64, in, out *os.File) error {
 		if q.Protocol != "version=2" || q.Receive || q.Discovery || l.Writable != 0 {
 			return ErrProtocol
 		}
