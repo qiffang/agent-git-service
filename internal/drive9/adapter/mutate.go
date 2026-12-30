@@ -187,3 +187,12 @@ func (n *node) remove(ctx context.Context, name string, dir bool) syscall.Errno 
 	_, e = n.tree.call(ctx, &pb.FsRequest{Op: &pb.FsRequest_Remove{Remove: &pb.FsRemoveOp{RelPath: p, Directory: dir}}})
 	return e
 }
+
+var (
+	_ fs.NodeCreater  = (*node)(nil)
+	_ fs.NodeMkdirer  = (*node)(nil)
+	_ fs.NodeLinker   = (*node)(nil)
+	_ fs.NodeRenamer  = (*node)(nil)
+	_ fs.NodeUnlinker = (*node)(nil)
+	_ fs.NodeRmdirer  = (*node)(nil)
+)

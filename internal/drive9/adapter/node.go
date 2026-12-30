@@ -118,7 +118,11 @@ func (n *node) checked(ctx context.Context) (string, *pb.FileAttr, syscall.Errno
 }
 
 func (n *node) Getattr(ctx context.Context, f gofs.FileHandle, out *fuse.AttrOut) syscall.Errno {
-	if f != nil {
+	if d, ok := f.(*directory); ok {
+		if d == nil || d.node != n {
+			return syscall.EBADF
+		}
+	} else if f != nil {
 		h, ok := f.(*handle)
 		if !ok || h == nil || h.s != n.tree.stream || h.nodeID != n.id {
 			return syscall.EBADF

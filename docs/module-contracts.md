@@ -480,3 +480,10 @@ launcher must set writable from the bound slot. Write opens, create, link,
 rename, mkdir and removal use the same stream and tree lock. Link and
 rename reject a destination in another tree. The gateway and Drive9 must
 still enforce mount scope and protected paths. No kernel mount is enabled.
+
+Setattr routes truncate and chmod by handle when supplied. A path-only
+mtime change checks the live node identity and uses millisecond precision.
+The wire format has no handle selector for utimes, so a handle-based mtime
+change returns ENOTSUP. Access time is not persisted. Multiple supported
+changes run in order and stop on the first failure without rollback.
+Directory fsync checks the live directory before forwarding the barrier.
