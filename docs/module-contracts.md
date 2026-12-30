@@ -458,3 +458,7 @@ mount must set MaxWrite at most that frame so each append is a single request.
 FLUSH and FSYNC return the first accumulated write or sync failure. RELEASE
 sends one CLOSE and invalidates the handle, even on failure. Publication still
 requires the gateway dirty-handle and failure checks.
+
+The adapter uses handle-only Stat for open files, including unlinked
+files. A missing or changed stream-local identity, unexpected kind or
+negative size fails the callback. Never retry these errors by path.

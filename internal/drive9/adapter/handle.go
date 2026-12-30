@@ -43,6 +43,7 @@ type handle struct {
 	mu                      sync.Mutex
 	s                       *stream
 	id                      uint64
+	nodeID                  string
 	read, write, appendMode bool
 	sticky                  syscall.Errno
 }
