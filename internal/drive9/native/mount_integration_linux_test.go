@@ -1,0 +1,207 @@
+//go:build drive9_fuse
+
+package native
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/ngaut/agent-git-service/internal/drive9/adapter"
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
+	"golang.org/x/sys/unix"
+)
+
+type kernelFiles struct {
+	roots   atomic.Int32
+	created atomic.Bool
+}
+
+func (f *kernelFiles) Call(_ context.Context, q *pb.FsRequest) (*pb.FsResponse, error) {
+	id := "write"
+	switch {
+	case q.GetStat() != nil && q.GetStat().RelPath == "":
+		f.roots.Add(1)
+		id = "root"
+	case q.GetStat() != nil && q.GetStat().RelPath == "write":
+		if !f.created.Load() {
+			return &pb.FsResponse{Errno: int32(unix.ENOENT)}, nil
+		}
+	case q.GetMkdir() != nil && q.GetMkdir().RelPath == "write":
+		if !f.created.CompareAndSwap(false, true) {
+			return nil, filepipe.ErrPipe
+		}
+	default:
+		return nil, filepipe.ErrPipe
+	}
+	return &pb.FsResponse{Attr: &pb.FileAttr{LocalNodeId: id, Mode: 0700, Nlink: 2, Kind: pb.NodeKind_NODE_KIND_DIR}}, nil
+}
+
+// Run only in a disposable Linux test image with the trusted binary and
+// empty root-owned runtime directories installed. The host sees no mount.
+func TestPrivateKernelMount(t *testing.T) {
+	for _, rw := range []uint8{0, 1} {
+		t.Run([]string{"read", "write"}[rw], func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			var parent unix.Stat_t
+			if err := unix.Stat("/proc/self/ns/mnt", &parent); err != nil {
+				t.Fatal(err)
+			}
+			device, err := os.OpenFile("/dev/fuse", os.O_RDWR|unix.O_NOFOLLOW, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer device.Close()
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestMountInitFixture$", "--", "mount-fixture")
+			cmd.Env = []string{}
+			cmd.Dir = "/"
+			cmd.ExtraFiles = []*os.File{device}
+			cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWNS | unix.CLONE_NEWPID | unix.CLONE_NEWNET | unix.CLONE_NEWIPC}
+			input, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer input.Close()
+			output, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer output.Close()
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if cmd.ProcessState == nil {
+					cancel()
+					_ = cmd.Wait()
+				}
+			}()
+			spec := mountSpec{ParentMountNS: parent.Ino, UID: 1000, GID: 1000, Writable: rw, TmpBytes: 8 << 20}
+			if err := binary.Write(input, binary.BigEndian, spec); err != nil {
+				t.Fatal(err)
+			}
+			var ready [1]byte
+			if _, err := io.ReadFull(output, ready[:]); err != nil || ready[0] != 1 {
+				t.Fatal("init failed", err)
+			}
+			assertMounts(t, false, rw)
+			files := new(kernelFiles)
+			ep, ticket, err := filepipe.New(files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l := adapter.Launch{UID: spec.UID, GID: spec.GID, Frame: 4096, IDBytes: 4096, Writable: rw, Ticket: ticket}
+			p, err := StartAdapter(ctx, device, ep, l)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Stop()
+			if _, err := input.Write([]byte{1}); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Wait(); err != nil {
+				t.Fatal("stat fixture failed", err)
+			}
+			if files.created.Load() != (rw == 1) {
+				t.Fatal("unexpected mkdir forwarding")
+			}
+			if files.roots.Load() < 2 {
+				t.Fatal("missing kernel stat")
+			}
+			p.Stop()
+			select {
+			case <-p.Done():
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			assertMounts(t, false, rw)
+		})
+	}
+}
+
+func assertMounts(t *testing.T, inside bool, rw uint8) {
+	t.Helper()
+	f, e := os.Open("/proc/self/mountinfo")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer f.Close()
+	scan := bufio.NewScanner(f)
+	count := 0
+	for scan.Scan() {
+		fields := strings.Fields(scan.Text())
+		if len(fields) < 10 || fields[4] != gitRoot+"/repo.git" {
+			continue
+		}
+		count++
+		options := "," + fields[5] + ","
+		for _, flag := range []string{"noexec", "nosuid", "nodev", []string{"ro", "rw"}[rw]} {
+			if !strings.Contains(options, ","+flag+",") {
+				t.Fatal("missing", flag)
+			}
+		}
+		if !strings.Contains(scan.Text(), " - fuse ") || strings.Contains(scan.Text(), "allow_other") {
+			t.Fatal("unexpected mount")
+		}
+	}
+	if scan.Err() != nil || inside && count != 1 || !inside && count != 0 {
+		t.Fatal("mount visibility", count, scan.Err())
+	}
+}
+
+func TestMountInitFixture(t *testing.T) {
+	if os.Args[len(os.Args)-1] != "mount-fixture" {
+		t.Skip("child only")
+	}
+	var s mountSpec
+	if err := binary.Read(os.Stdin, binary.BigEndian, &s); err != nil {
+		t.Fatal(err)
+	}
+	device := os.NewFile(3, "fuse")
+	if err := s.prepare(device); err != nil {
+		t.Fatal(err)
+	}
+	if err := device.Close(); err != nil {
+		t.Fatal(err)
+	}
+	assertMounts(t, true, s.Writable)
+	if _, err := os.Stdout.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	var start [1]byte
+	if _, err := io.ReadFull(os.Stdin, start[:]); err != nil || start[0] != 1 {
+		t.Fatal("start", err)
+	}
+	if err := syscall.Setgroups(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Setgid(int(s.GID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Setuid(int(s.UID)); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(gitRoot + "/repo.git")
+	if err != nil || !info.IsDir() {
+		t.Fatal("root stat", err)
+	}
+	err = os.Mkdir(gitRoot+"/repo.git/write", 0700)
+	if s.Writable == 0 && !errors.Is(err, unix.EROFS) || s.Writable == 1 && err != nil {
+		t.Fatal("mkdir", err)
+	}
+}

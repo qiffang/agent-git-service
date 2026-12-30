@@ -532,3 +532,12 @@ devices, set-ID and execution, omits allow_other and enforces MS_RDONLY
 for read-only bindings. No Git process may start on any setup failure.
 Exit the helper on failure to discard the entire mount namespace.
 Staging alone does not change root or authorize command execution.
+
+Run the kernel fixture only in a disposable, mount-capable Linux test
+image with /dev/fuse, an immutable /usr/local/bin/ags-fuse built from
+this checkout, and traversable root-owned 0755 directories at
+/usr/local/lib/ags-root/{tmp,repo.git}. Run as root with CGO_ENABLED=0
+using `go test -tags drive9_fuse -count=1 -run '^TestPrivateKernelMount$' ./internal/drive9/native`.
+The fixture uses a child PID/mount/network/IPC namespace, real adapter,
+and simulated repository. It checks parent mount visibility, kernel
+flags, root stat and mkdir in both modes. It does not run Git or TiDB.
