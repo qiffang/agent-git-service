@@ -152,10 +152,10 @@ func TestPush(t *testing.T) {
 					return e
 				}
 				defer push.Close()
-				if _, _, err := op.NativeFiles(ctx); err != nil {
+				if _, _, err := op.NativeFiles(ctx, 1001, 1002, 8192); err != nil {
 					return err
 				}
-				if _, _, err := op.NativeFiles(ctx); err != ErrProtocol {
+				if _, _, err := op.NativeFiles(ctx, 1001, 1002, 8192); err != ErrProtocol {
 					return ErrProtocol
 				}
 				body, e := io.ReadAll(push.Body)
@@ -186,7 +186,7 @@ func TestPush(t *testing.T) {
 			})
 			start.HttpRequest.ContentLength = -1
 			start.HttpRequest.Path = "/space/repo.git/git-receive-pack"
-			start.Limits.MaxFrameBytes = 512
+			start.Limits.MaxFrameBytes = 4096
 			start.Limits.MaxPushBytes = 512
 			f := &pb.FrozenPushIntent{Atomic: true, ReportStatusV2: true, HasPushOptions: true, PushOptions: [][]byte{[]byte("a\xff")}, ShallowOids: []string{next}, Refs: []*pb.ExpectedRefIntent{{RefName: ref, OldOid: old, NewOid: next}}}
 			start.PushIntent = f
@@ -468,5 +468,41 @@ func TestRangeFrameLimit(t *testing.T) {
 	}
 	if _, err := r.Call(t.Context(), &pb.FsRequest{Op: &pb.FsRequest_PublishRefs{PublishRefs: &pb.FsPublishRefsOp{}}}); err != ErrProtocol {
 		t.Fatal(err)
+	}
+}
+
+func TestNativeFilesBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		frame       int
+		uid         uint32
+		write, deny bool
+	}{
+		{"read", 4096, 1001, false, false},
+		{"write", 256 << 10, 1001, true, false},
+		{"small frame", 4095, 1001, true, true},
+		{"root", 4096, 0, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			m := &mux{ctx: ctx, frame: tc.frame, check: func(context.Context) error { return nil }}
+			op := &Operation{mux: m}
+			m.bound[pb.RepoSlot_REPO_SLOT_SECONDARY_SRC] = &repository{m: m}
+			if _, _, e := op.NativeFiles(ctx, 1001, 1002, 8192); e != ErrProtocol {
+				t.Fatal("source-only attachment", e)
+			}
+			m.bound[pb.RepoSlot_REPO_SLOT_PRIMARY] = &repository{m: m, writable: tc.write}
+			ep, l, e := op.NativeFiles(ctx, tc.uid, 1002, 8192)
+			if tc.deny {
+				if e == nil || ep != nil || l.Ticket != ([32]byte{}) {
+					t.Fatal("invalid launch accepted")
+				}
+			} else if e != nil || ep == nil || l.Ticket == ([32]byte{}) || l.Frame != uint32(tc.frame) || (l.Writable == 1) != tc.write || l.UID != tc.uid || l.GID != 1002 || l.IDBytes != 8192 {
+				t.Fatal("incorrect launch binding", e)
+			}
+			if _, _, e := op.NativeFiles(ctx, 1001, 1002, 8192); e != ErrProtocol {
+				t.Fatal("repeat attachment", e)
+			}
+		})
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/ngaut/agent-git-service/internal/drive9/adapter"
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
 	"github.com/ngaut/agent-git-service/internal/drive9/receive"
@@ -275,19 +276,30 @@ func validPayload(req *pb.FsRequest) bool {
 
 // NativeFiles grants a single private adapter access to the already bound
 // primary repository. Secondary sources are never mounted in the Git child.
-func (op *Operation) NativeFiles(ctx context.Context) (*filepipe.Endpoint, filepipe.Ticket, error) {
+func (op *Operation) NativeFiles(ctx context.Context, uid, gid, idBytes uint32) (*filepipe.Endpoint, adapter.Launch, error) {
 	if op == nil || op.mux == nil {
-		return nil, filepipe.Ticket{}, ErrProtocol
+		return nil, adapter.Launch{}, ErrProtocol
 	}
 	m := op.mux
 	m.bindMu.Lock()
 	defer m.bindMu.Unlock()
 	r := m.bound[pb.RepoSlot_REPO_SLOT_PRIMARY]
 	if m.ending || r == nil || !r.attached.CompareAndSwap(false, true) {
-		return nil, filepipe.Ticket{}, ErrProtocol
+		return nil, adapter.Launch{}, ErrProtocol
 	}
 	if err := r.Check(ctx, false); err != nil {
-		return nil, filepipe.Ticket{}, err
+		return nil, adapter.Launch{}, err
 	}
-	return filepipe.New(r)
+	ep, ticket, err := filepipe.New(r)
+	if err != nil {
+		return nil, adapter.Launch{}, err
+	}
+	l := adapter.Launch{Ticket: ticket, UID: uid, GID: gid, IDBytes: idBytes, Frame: uint32(m.frame)}
+	if r.writable {
+		l.Writable = 1
+	}
+	if _, err := l.Options(); err != nil {
+		return nil, adapter.Launch{}, err
+	}
+	return ep, l, nil
 }

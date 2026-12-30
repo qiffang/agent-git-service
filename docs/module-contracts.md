@@ -440,9 +440,12 @@ before binding and binds writable without creating a missing repository.
 ### Drive9 private adapter transport
 
 After successful repository binding, Operation.NativeFiles issues at most
-one filepipe endpoint for the primary slot. The launcher must give only
-the trusted adapter an inherited socket pair end and a separate 32-byte
-ticket descriptor. Git must inherit neither. Serve runs with the execution
+one filepipe endpoint for the primary slot. It derives the launch record
+from the bound mode, negotiated frame size and endpoint ticket. Only the
+Git UID/GID and identity memory budget come from the launcher. A rejected
+launch consumes the attachment attempt. The launcher must give only
+the trusted adapter an inherited socket pair end and a separate launch
+pipe containing the ticket. Git must inherit neither. Serve runs with the execution
 group context and consumes the endpoint even on handshake failure. There
 is no listener or session lookup. The adapter serializes ordinary file
 calls using local sequence numbers and big-endian uint32 length prefixed
