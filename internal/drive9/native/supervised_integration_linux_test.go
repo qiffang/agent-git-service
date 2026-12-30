@@ -90,7 +90,19 @@ func supervisedHTTP(ctx context.Context, path string, files *kernelFiles, req CG
 		}
 		leaf := &observedLeaf{processLeaf: c.(*processLeaf)}
 		base.name = leaf.name
-		files.onHead = leaf.checkMembers
+		files.onHead = func() error {
+			if err := leaf.checkMembers(); err != nil {
+				return err
+			}
+			info, err := os.Lstat(fmt.Sprintf("/sys/fs/fuse/connections/%d", g.watch.id))
+			if err != nil {
+				return err
+			}
+			if g.watch.id == 0 || !info.IsDir() {
+				return errors.New("missing live FUSE connection during HEAD")
+			}
+			return nil
+		}
 		return leaf, nil
 	}
 	err = pool.Run(ctx, "test", g, func(active context.Context) error {
@@ -104,6 +116,12 @@ func supervisedHTTP(ctx context.Context, path string, files *kernelFiles, req CG
 	}
 	if err != nil {
 		return err
+	}
+	if g.watch.id == 0 {
+		return errors.New("missing FUSE connection ID")
+	}
+	if _, e := os.Lstat(fmt.Sprintf("/sys/fs/fuse/connections/%d", g.watch.id)); !errors.Is(e, unix.ENOENT) {
+		return fmt.Errorf("FUSE connection removal unconfirmed: %v", e)
 	}
 	if base.name == "" || pool.active != 0 || pool.residual != 0 || !pool.Ready() {
 		return errors.New("incomplete slot cleanup")
