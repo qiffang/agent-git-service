@@ -72,7 +72,7 @@ func TestDrive9Peer(t *testing.T) {
 		if op.start.HttpRequest.Path == "/space/repo.git/git-upload-pack" {
 			return checkPeerUpload(ctx, op, dir)
 		}
-		if op.start.OpId == "pack" {
+		if op.start.OpId == "pack" || op.start.OpId == "pack_e" || op.start.OpId == "pack_f" {
 			return op.pushHTTP(ctx, policy{"repo"}, testNativePool(), readGroup{}, ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 4096}, peerPush(dir, socket))
 		}
 		p, e := op.Push(ctx, policy{"repo"})
@@ -117,7 +117,7 @@ func TestDrive9Peer(t *testing.T) {
 	if b, e := exec.CommandContext(ctx, "git", "-C", repo, "for-each-ref").Output(); e != nil || len(b) != 0 {
 		t.Fatal("Git changed refs outside publisher", e)
 	}
-	if a.admitted.Load() != 4 {
+	if a.admitted.Load() != 6 {
 		t.Fatal("unexpected admission count")
 	}
 }

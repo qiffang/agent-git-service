@@ -12,6 +12,8 @@ import (
 
 	git "github.com/mem9-ai/drive9/pkg/gitservice"
 	pb "github.com/mem9-ai/drive9/pkg/protocol/agsv1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func check(e error) {
@@ -111,7 +113,9 @@ func main() {
 	_, e = stream.Recv()
 	require(e == io.EOF)
 	checkUpload(ctx, client, start.Scope, start.Limits)
-	checkPack(ctx, client, start.Scope, start.Limits)
+	checkPack(ctx, client, start.Scope, start.Limits, "e", "invalid_request_body")
+	checkPack(ctx, client, start.Scope, start.Limits, "f", "payload_too_large")
+	checkPack(ctx, client, start.Scope, start.Limits, "d", "")
 }
 
 func checkUpload(ctx context.Context, client git.AGSGatewayClient, scope *pb.WorkspaceScope, limits *pb.SessionLimits) {
@@ -153,7 +157,7 @@ func checkUpload(ctx context.Context, client git.AGSGatewayClient, scope *pb.Wor
 	require(e == io.EOF)
 }
 
-func checkPack(ctx context.Context, client git.AGSGatewayClient, scope *pb.WorkspaceScope, limits *pb.SessionLimits) {
+func checkPack(ctx context.Context, client git.AGSGatewayClient, scope *pb.WorkspaceScope, limits *pb.SessionLimits, digit, cancelReason string) {
 	pack, e := os.ReadFile(os.Args[2])
 	check(e)
 	require(strings.HasPrefix(string(pack), "PACK"))
@@ -170,7 +174,7 @@ func checkPack(ctx context.Context, client git.AGSGatewayClient, scope *pb.Works
 	data, e := io.ReadAll(peek.Body)
 	check(e)
 	require(string(data) == raw)
-	id := strings.Repeat("d", 64)
+	id := strings.Repeat(digit, 64)
 	binding, e := git.FormatSessionBinding(id, "t", "ws", 1)
 	check(e)
 	signed, e := git.AttachOutgoingAGSMetadata(ctx, "interop-test-only", binding)
@@ -181,6 +185,10 @@ func checkPack(ctx context.Context, client git.AGSGatewayClient, scope *pb.Works
 	start := &pb.SessionStart{ProtocolVersion: 1, SessionId: id, OpId: "pack", Scope: scope, Limits: limits,
 		Principal:   &pb.VerifiedPrincipal{SubjectType: "workspace_owner", SubjectId: "drive9_owner:ws", Space: "space", AllowedActions: []string{"read", "write"}},
 		HttpRequest: &pb.HttpRequestMeta{Method: "POST", Path: req.URL.Path, ContentLength: int64(len(data)), HasBody: true, Headers: map[string]*pb.HeaderValues{"Content-Type": {Values: []string{"application/x-git-receive-pack-request"}}}}, PushIntent: intent}
+	if cancelReason != "" {
+		start.OpId = "pack_" + digit
+		start.HttpRequest.ContentLength = -1
+	}
 	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_Start{Start: start}}))
 	require(next().GetStarted().GetMetaAuthEpoch() == 9)
 	require(next().GetHttpBodyCredit().GetChunks() >= 2)
@@ -192,8 +200,21 @@ func checkPack(ctx context.Context, client git.AGSGatewayClient, scope *pb.Works
 		frame = next()
 	}
 	b := frame.GetBindRepo()
-	require(b.GetRepoId() == "2" && b.Slot == pb.RepoSlot_REPO_SLOT_PRIMARY && b.Mode == pb.AccessMode_ACCESS_MODE_READ_WRITE && !b.CreateIfMissing && b.OpId == "pack")
+	require(b.GetRepoId() == "2" && b.Slot == pb.RepoSlot_REPO_SLOT_PRIMARY && b.Mode == pb.AccessMode_ACCESS_MODE_READ_WRITE && !b.CreateIfMissing && b.OpId == start.OpId)
 	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_BindRepoResponse{BindRepoResponse: &pb.BindRepoResponse{ReqSeq: b.ReqSeq, Slot: b.Slot, WriteGeneration: 2, RootAttr: &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_DIR, LocalNodeId: "root"}}}}))
+	if cancelReason != "" {
+		// Model a body error after binding but before EOF. No publication,
+		// HTTP response or successful Finish is valid on this stream.
+		check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_Cancel{Cancel: &pb.RevokeOrCancel{Reason: cancelReason}}}))
+		for {
+			f, err := stream.Recv()
+			if err != nil {
+				require(status.Code(err) == codes.Aborted)
+				return
+			}
+			require(f.GetHttpBodyCredit() != nil)
+		}
+	}
 	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_HttpBody{HttpBody: &pb.HttpBodyChunk{Data: data[split:], Eof: true}}}))
 	q := next().GetFsRequest()
 	op := q.GetPublishRefs()
