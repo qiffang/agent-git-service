@@ -72,7 +72,7 @@ func Freeze(body io.Reader) (Intent, io.Reader, error) {
 			if end {
 				break
 			}
-			if len(i.Options) >= 4096 || !printable(opt) {
+			if len(i.Options) >= 4096 || strings.ContainsAny(opt, "\x00\n") {
 				return Intent{}, nil, ErrProtocol
 			}
 			i.Options = append(i.Options, opt)

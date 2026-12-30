@@ -74,7 +74,7 @@ func New(i Intent, p Publish) (*Gate, error) {
 	}
 	for _, o := range i.Options {
 		total += len(o) + 4
-		if total > 1<<20 || len(o)+4 > 65520 || !printable(o) {
+		if total > 1<<20 || len(o)+4 > 65520 || strings.ContainsAny(o, "\x00\n") {
 			return nil, ErrProtocol
 		}
 	}

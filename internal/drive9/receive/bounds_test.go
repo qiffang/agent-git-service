@@ -64,7 +64,7 @@ func TestLimits(t *testing.T) {
 		flush(&buf)
 		check(buf.String(), false)
 	}
-	for _, o := range []string{"", "\r", "x\n", "x\x00"} {
+	for _, o := range []string{"x\n", "x\x00"} {
 		buf.Reset()
 		packet(&buf, o)
 		check(prefix+buf.String()+"0000", false)
@@ -242,6 +242,20 @@ func TestFeatureMismatch(t *testing.T) {
 		g, _ := New(Intent{Updates: []Update{a}}, func(context.Context, Intent) (map[string]bool, error) { panic("unexpected publish") })
 		if e := g.Serve(t.Context(), strings.NewReader(wire(features, a)), io.Discard); !errors.Is(e, ErrProtocol) {
 			t.Fatal(e)
+		}
+	}
+}
+
+func TestOptionBytes(t *testing.T) {
+	for _, opt := range []string{"message=发布\t版本\r", "", "\xff"} {
+		var in bytes.Buffer
+		packet(&in, command(a)+"\x00report-status push-options")
+		flush(&in)
+		packet(&in, opt)
+		flush(&in)
+		i, _, e := Freeze(&in)
+		if e != nil || len(i.Options) != 1 || i.Options[0] != opt {
+			t.Fatalf("%q: %v", opt, e)
 		}
 	}
 }

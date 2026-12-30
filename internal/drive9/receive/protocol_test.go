@@ -110,7 +110,7 @@ func TestGitPush(t *testing.T) {
 	socket := filepath.Join(socketDir, "hook")
 	for _, atomic := range []bool{false, true} {
 		repo := "normal.git"
-		args := []string{"push", "--porcelain", "-o", "test-option"}
+		args := []string{"push", "--porcelain", "-o", "message=发布\t版本\r"}
 		if atomic {
 			repo = "atomic.git"
 			args = append(args, "--atomic")
@@ -127,7 +127,7 @@ func TestGitPush(t *testing.T) {
 			t.Fatal(err)
 		}
 		updates := []Update{{zero, id, a.Ref}, {zero, id, b.Ref}}
-		gate, err := New(Intent{Updates: updates, Atomic: atomic, PushOptions: true, Options: []string{"test-option"}}, func(ctx context.Context, i Intent) (map[string]bool, error) {
+		gate, err := New(Intent{Updates: updates, Atomic: atomic, PushOptions: true, Options: []string{"message=发布\t版本\r"}}, func(ctx context.Context, i Intent) (map[string]bool, error) {
 			if len(i.Updates) != 2 || i.Atomic != atomic {
 				return nil, ErrProtocol
 			}
