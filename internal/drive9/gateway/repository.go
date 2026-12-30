@@ -11,6 +11,7 @@ import (
 	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
 	"github.com/ngaut/agent-git-service/internal/drive9/receive"
 	"github.com/ngaut/agent-git-service/internal/drive9/repofs"
 	"github.com/ngaut/agent-git-service/internal/gitstore"
@@ -25,6 +26,7 @@ type repository struct {
 	writable bool
 	fs       *repofs.FS
 	closed   atomic.Bool
+	attached atomic.Bool
 	mu       sync.Mutex
 	sealed   bool
 	dirty    map[uint64]bool
@@ -261,4 +263,23 @@ func validPayload(req *pb.FsRequest) bool {
 	msg := req.ProtoReflect()
 	field := msg.WhichOneof(msg.Descriptor().Oneofs().ByName("op"))
 	return field != nil && msg.Get(field).Message().IsValid()
+}
+
+// NativeFiles grants a single private adapter access to the already bound
+// primary repository. Secondary sources are never mounted in the Git child.
+func (op *Operation) NativeFiles(ctx context.Context) (*filepipe.Endpoint, filepipe.Ticket, error) {
+	if op == nil || op.mux == nil {
+		return nil, filepipe.Ticket{}, ErrProtocol
+	}
+	m := op.mux
+	m.bindMu.Lock()
+	defer m.bindMu.Unlock()
+	r := m.bound[pb.RepoSlot_REPO_SLOT_PRIMARY]
+	if m.ending || r == nil || !r.attached.CompareAndSwap(false, true) {
+		return nil, filepipe.Ticket{}, ErrProtocol
+	}
+	if err := r.Check(ctx, false); err != nil {
+		return nil, filepipe.Ticket{}, err
+	}
+	return filepipe.New(r)
 }

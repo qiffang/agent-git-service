@@ -436,3 +436,18 @@ It checks the admitted action, current gate and exact reservation key.
 Only ready records bind. Discovery and upload-pack bind read-only.
 Receive-pack POST requires the frozen intent, matches its commands
 before binding and binds writable without creating a missing repository.
+
+### Drive9 private adapter transport
+
+After successful repository binding, Operation.NativeFiles issues at most
+one filepipe endpoint for the primary slot. The launcher must give only
+the trusted adapter an inherited socket pair end and a separate 32-byte
+ticket descriptor. Git must inherit neither. Serve runs with the execution
+group context and consumes the endpoint even on handshake failure. There
+is no listener or session lookup. The adapter serializes ordinary file
+calls using local sequence numbers and big-endian uint32 length prefixed
+protobuf frames up to 512 KiB. The gateway supplies the actual slot and
+stream counters, checks authority and tracks dirty handles. Publication,
+repair, result lookup and import remain outside this transport. Cancellation
+during I/O closes the connection. A failed transport requires group teardown.
+This package does not create a mount or launch a process.

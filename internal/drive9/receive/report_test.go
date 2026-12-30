@@ -61,3 +61,24 @@ func TestReport(t *testing.T) {
 		})
 	}
 }
+
+func TestNoHookAllDenied(t *testing.T) {
+	g, err := New(Intent{Updates: []Update{a, b}}, func(context.Context, Intent) (map[string]bool, error) {
+		t.Fatal("unexpected publication")
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkt := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
+	report := func(reason string) string {
+		return pkt("unpack ok\n") + pkt("ng "+a.Ref+" "+reason+"\n") + pkt("ng "+b.Ref+" "+reason+"\n") + "0000"
+	}
+	got, err := g.Report(strings.NewReader(report("internal reason")))
+	if err != nil || string(got) != report("denied") {
+		t.Fatal(string(got), err)
+	}
+	if err = g.Serve(t.Context(), strings.NewReader(wire("", a, b)), io.Discard); err == nil {
+		t.Fatal("late hook")
+	}
+}

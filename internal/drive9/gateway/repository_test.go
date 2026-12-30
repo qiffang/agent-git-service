@@ -150,6 +150,12 @@ func TestPush(t *testing.T) {
 					return e
 				}
 				defer push.Close()
+				if _, _, err := op.NativeFiles(ctx); err != nil {
+					return err
+				}
+				if _, _, err := op.NativeFiles(ctx); err != ErrProtocol {
+					return ErrProtocol
+				}
 				body, e := io.ReadAll(push.Body)
 				if e != nil || string(body) != prefix+"PACK" {
 					return ErrProtocol

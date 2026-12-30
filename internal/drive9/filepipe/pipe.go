@@ -1,0 +1,195 @@
+// Package filepipe connects one FUSE adapter to one pre-bound repository.
+// A private socket pair is inherited at launch. There is no listener,
+// workspace selector, or ability to bind a repository on this channel.
+package filepipe
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"sync/atomic"
+
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/repofs"
+	"google.golang.org/protobuf/proto"
+)
+
+var ErrPipe = errors.New("invalid private file exchange")
+
+const maxFrame = 512 << 10
+
+// Ticket is passed to the adapter through a separate inherited descriptor.
+// Never expose it to the Git child, argv, environment or logs.
+type Ticket [32]byte
+
+type Endpoint struct {
+	files  repofs.Channel
+	ticket Ticket
+	used   atomic.Bool
+}
+
+func New(files repofs.Channel) (*Endpoint, Ticket, error) {
+	if files == nil {
+		return nil, Ticket{}, ErrPipe
+	}
+	var t Ticket
+	rand.Read(t[:])
+	return &Endpoint{files: files, ticket: t}, t, nil
+}
+
+func write(w io.Writer, msg proto.Message) error {
+	n := proto.Size(msg)
+	if n < 1 || n > maxFrame {
+		return ErrPipe
+	}
+	header := make([]byte, 4, n+4)
+	binary.BigEndian.PutUint32(header, uint32(n))
+	b, e := proto.MarshalOptions{}.MarshalAppend(header, msg)
+	if e != nil {
+		return e
+	}
+	sent, e := w.Write(b)
+	if e == nil && sent != len(b) {
+		return io.ErrShortWrite
+	}
+	return e
+}
+func read(r io.Reader, msg proto.Message) error {
+	var hdr [4]byte
+	if _, e := io.ReadFull(r, hdr[:]); e != nil {
+		return e
+	}
+	n := binary.BigEndian.Uint32(hdr[:])
+	if n == 0 || n > maxFrame {
+		return ErrPipe
+	}
+	b := make([]byte, n)
+	if _, e := io.ReadFull(r, b); e != nil {
+		return e
+	}
+	return (proto.UnmarshalOptions{DiscardUnknown: true, RecursionLimit: 8}).Unmarshal(b, msg)
+}
+
+// Reference publication, recovery and administrative operations are
+// deliberately absent. The repository supplies slot and mutation numbers.
+func ordinary(q *pb.FsRequest) bool {
+	if q == nil || q.Slot != 0 || q.MutSeq != 0 {
+		return false
+	}
+	switch q.Op.(type) {
+	case *pb.FsRequest_Open, *pb.FsRequest_Stat, *pb.FsRequest_ReadDir, *pb.FsRequest_ReadLink,
+		*pb.FsRequest_ReadAt, *pb.FsRequest_WriteAt, *pb.FsRequest_Truncate, *pb.FsRequest_Mkdir,
+		*pb.FsRequest_Link, *pb.FsRequest_Rename, *pb.FsRequest_Remove, *pb.FsRequest_Chmod,
+		*pb.FsRequest_Utimes, *pb.FsRequest_Flush, *pb.FsRequest_Fsync, *pb.FsRequest_Close:
+		m := q.ProtoReflect()
+		field := m.WhichOneof(m.Descriptor().Oneofs().ByName("op"))
+		return field != nil && m.Get(field).Message().IsValid()
+	}
+	return false
+}
+
+func (p *Endpoint) Serve(ctx context.Context, c net.Conn) error {
+	if c == nil {
+		return ErrPipe
+	}
+	defer c.Close()
+	if p == nil || p.files == nil || !p.used.CompareAndSwap(false, true) {
+		return ErrPipe
+	}
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	var t Ticket
+	if _, e := io.ReadFull(c, t[:]); e != nil || subtle.ConstantTimeCompare(t[:], p.ticket[:]) != 1 {
+		return ErrPipe
+	}
+	for seq := uint64(1); seq != 0; seq++ {
+		var q pb.FsRequest
+		if e := read(c, &q); e != nil {
+			return e
+		}
+		if !ordinary(&q) || q.ReqSeq != seq {
+			return ErrPipe
+		}
+		if e := ctx.Err(); e != nil {
+			return e
+		}
+		q.ReqSeq = 0
+		res, e := p.files.Call(ctx, &q)
+		if e != nil {
+			return e
+		}
+		if res == nil || proto.Size(res) > maxFrame || len(res.RefStatuses) != 0 || res.Outcome != 0 || res.RepairedOperations != 0 || res.ImportedObjects != 0 || ctx.Err() != nil {
+			return ErrPipe
+		}
+		out := proto.Clone(res).(*pb.FsResponse)
+		out.ReqSeq = seq
+		out.MutSeq = 0
+		out.Message = ""
+		out.ProtoReflect().SetUnknown(nil)
+		if e = write(c, out); e != nil {
+			return e
+		}
+	}
+	return ErrPipe
+}
+
+type Client struct {
+	conn   net.Conn
+	ticket Ticket
+	turn   chan struct{}
+	seq    uint64
+}
+
+func Connect(c net.Conn, t Ticket) (*Client, error) {
+	if c == nil || t == (Ticket{}) {
+		return nil, ErrPipe
+	}
+	return &Client{conn: c, ticket: t, turn: make(chan struct{}, 1)}, nil
+}
+func (c *Client) Close() error { return c.conn.Close() }
+
+func (c *Client) Call(ctx context.Context, q *pb.FsRequest) (*pb.FsResponse, error) {
+	if !ordinary(q) || q.ReqSeq != 0 || proto.Size(q) > maxFrame || c == nil || c.conn == nil {
+		return nil, ErrPipe
+	}
+	select {
+	case c.turn <- struct{}{}:
+		defer func() { <-c.turn }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if e := ctx.Err(); e != nil {
+		return nil, e
+	}
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	if c.seq == 0 {
+		n, e := c.conn.Write(c.ticket[:])
+		if e != nil || n != len(c.ticket) {
+			c.Close()
+			return nil, ErrPipe
+		}
+	}
+	c.seq++
+	req := proto.Clone(q).(*pb.FsRequest)
+	req.ReqSeq = c.seq
+	if e := write(c.conn, req); e != nil {
+		c.Close()
+		return nil, e
+	}
+	var res pb.FsResponse
+	if e := read(c.conn, &res); e != nil {
+		c.Close()
+		return nil, e
+	}
+	if !stop() || res.ReqSeq != c.seq || res.MutSeq != 0 || ctx.Err() != nil {
+		c.Close()
+		return nil, ErrPipe
+	}
+	res.ReqSeq = 0
+	return &res, nil
+}
