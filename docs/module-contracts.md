@@ -575,3 +575,18 @@ associated adapter, then send that digest and EOF on the release pipe.
 The digest correlates the two steps and does not authenticate a peer.
 Only standard streams reach the fixed Git HTTP command. Failure exits
 the helper. This entry point alone enables no gateway traffic.
+
+Linux RunRead owns the child stdin/stdout pipe ends and one /dev/fuse
+descriptor. The caller must drain output concurrently and require a
+successful return before completing the HTTP response. Only a read-only
+primary attachment is accepted. The parent generates a fresh nonce,
+captures namespace IDs, clones a new PID/mount/IPC/network group and
+checks readiness before starting the adapter on the same device.
+After adapter readiness it releases Git. FD 7 reports the record digest
+and EOF only after successful Git exit. Init keeps the mount alive until
+the parent verifies the result while the adapter is still live and
+returns the digest and EOF on FD 8. Unconfirmed results, adapter loss
+before confirmation, cancellation and any nonzero init exit fail the run.
+The parent waits for both children and the file endpoint. This helper
+requires an external resource reservation and cleanup verification and
+does not implement writable Git, background jobs or admission policy.

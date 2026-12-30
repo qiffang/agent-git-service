@@ -28,7 +28,9 @@ func RunInit() error {
 	config := os.NewFile(4, "init")
 	ready := os.NewFile(5, "ready")
 	start := os.NewFile(6, "start")
-	if device == nil || config == nil || ready == nil || start == nil {
+	result := os.NewFile(7, "result")
+	finish := os.NewFile(8, "finish")
+	if result == nil || finish == nil || device == nil || config == nil || ready == nil || start == nil {
 		return unix.EBADF
 	}
 	r, req, digest, err := decodeInit(config)
@@ -72,5 +74,14 @@ func RunInit() error {
 	cmd.Dir = "/"
 	cmd.Env = req.Environment()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return cmd.Run()
+	if err = cmd.Run(); err != nil {
+		return err
+	}
+	if err = sendRecord(result, digest[:]); err != nil {
+		return err
+	}
+	if err = checkAck(finish, digest); err != nil {
+		return err
+	}
+	return finish.Close()
 }
