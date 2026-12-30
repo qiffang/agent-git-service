@@ -210,3 +210,13 @@ that no processes, mounts, or open connections remain. A cleanup error reserves
 the slot until instance replacement. Late successful cleanup can release a
 timed-out slot. Readiness loss is sticky. This package manages admission and
 cleanup ordering only. It does not create Linux namespaces or mounts.
+
+### Drive9 ags.v1 and repofs
+
+The ags.v1 IDL is shared with Drive9 Server. Regenerate in internal/drive9/agsv1
+with protoc --go_out=paths=source_relative:. --go-grpc_out=paths=source_relative:. ags.proto.
+The adapter consumes one bound Channel and never accepts a tenant, repository
+or server URL. Server-side root confinement and immutable object installation
+are required independently of local validation. Symlink creation and advisory
+file locks are unsupported on this Go path. Read-only operations never take
+write capability. Close reports any preceding write, flush or fsync error.
