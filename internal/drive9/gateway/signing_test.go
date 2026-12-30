@@ -92,3 +92,25 @@ func TestTransportRejectsIncompleteTLS(t *testing.T) {
 		}
 	}
 }
+
+func TestSigningVectorAndFormat(t *testing.T) {
+	s, _, _, _ := setup(t, func(context.Context, *Operation) error { return nil })
+	c := s.credentials("result|o|t|ws|2")
+	const nonce = "0123456789abcdef0123456789abcdef"
+	// Independently calculated using Python hmac.digest with the test fixture.
+	if c.headers(1798718400123, nonce)[signatureHeader] != "47662657f7421a9e1f729db4e19a6e6d94e0ca1c25442d93f11ccfa77e3ad600" {
+		t.Fatal("wire signature mismatch")
+	}
+	h := c.headers(time.Now().UnixMilli(), nonce)
+	orig := h[timestampHeader]
+	for _, stamp := range []string{"+" + orig, "-" + orig, "0" + orig, " " + orig, orig + "|", "9223372036854775808"} {
+		h[timestampHeader] = stamp
+		h[signatureHeader] = signature(c.key, stamp, nonce, c.binding)
+		if s.authenticated(metadata.NewIncomingContext(t.Context(), metadata.New(h)), c.binding) {
+			t.Fatal(stamp)
+		}
+	}
+	if len(s.replay.seen) != 0 {
+		t.Fatal("invalid timestamp consumed replay budget")
+	}
+}

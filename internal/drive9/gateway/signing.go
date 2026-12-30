@@ -30,6 +30,7 @@ type bindingCredentials struct {
 }
 
 func (c bindingCredentials) RequireTransportSecurity() bool { return c.tls }
+
 func (c bindingCredentials) GetRequestMetadata(ctx context.Context, _ ...string) (map[string]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -43,11 +44,13 @@ func (c bindingCredentials) headers(ms int64, nonce string) map[string]string {
 	stamp := strconv.FormatInt(ms, 10)
 	return map[string]string{timestampHeader: stamp, nonceHeader: nonce, bindingHeader: c.binding, signatureHeader: signature(c.key, stamp, nonce, c.binding)}
 }
+
 func signature(key []byte, stamp, nonce, binding string) string {
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(stamp + "|" + nonce + "|" + binding))
 	return hex.EncodeToString(mac.Sum(nil))
 }
+
 func (s *Server) credentials(binding string) bindingCredentials {
 	return bindingCredentials{s.key, binding, s.requireTLS}
 }
@@ -67,7 +70,6 @@ type replayWindow struct {
 }
 
 func (w *replayWindow) accept(now, stamp int64, key [32]byte) bool {
-
 	if now < w.last || stamp < now-skewMS || stamp > now+skewMS {
 		return false
 	}
@@ -111,7 +113,7 @@ func (s *Server) authenticated(ctx context.Context, binding string) bool {
 	}
 	stamp, nonce := single(timestampHeader), single(nonceHeader)
 	ms, err := strconv.ParseInt(stamp, 10, 64)
-	if err != nil || strconv.FormatInt(ms, 10) != stamp || len(nonce) != 32 || single(bindingHeader) != binding {
+	if err != nil || ms < 0 || strconv.FormatInt(ms, 10) != stamp || len(nonce) != 32 || single(bindingHeader) != binding {
 		return false
 	}
 	for _, b := range []byte(nonce) {
