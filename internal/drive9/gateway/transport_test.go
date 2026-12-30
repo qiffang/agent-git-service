@@ -15,6 +15,7 @@ import (
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
 )
 
@@ -49,6 +50,7 @@ func TestMutualTLSHandle(t *testing.T) {
 		}
 		return op.WriteBody(b, true)
 	})
+	s.requireTLS = true
 	serverCert, serverRoots := testCertificate(t, "ags.test")
 	clientCert, clientRoots := testCertificate(t, "drive.test")
 	listener := bufconn.Listen(1 << 20)
@@ -120,5 +122,94 @@ func TestMutualTLSHandle(t *testing.T) {
 				t.Fatal(e)
 			}
 		})
+	}
+}
+
+type resultBackend struct {
+	pb.UnimplementedDrive9GitBackendServer
+	verifier *Server
+}
+
+func (b resultBackend) QueryOperationResult(ctx context.Context, q *pb.QueryOperationResultRequest) (*pb.QueryOperationResultResponse, error) {
+	if !b.verifier.authenticated(ctx, "result|o|t|ws|2") {
+		return nil, ErrDenied
+	}
+	return &pb.QueryOperationResultResponse{Outcome: pb.OperationOutcome_OPERATION_OUTCOME_ABORTED}, nil
+}
+
+func TestPrivatePlaintext(t *testing.T) {
+	for _, name := range []string{"DRIVE9_GIT_AGS_CA_FILE", "DRIVE9_GIT_AGS_CERT_FILE", "DRIVE9_GIT_AGS_KEY_FILE"} {
+		t.Setenv(name, "")
+	}
+	cfg := TransportFromEnvironment()
+	verifier, _, a, start := setup(t, func(context.Context, *Operation) error { return nil })
+	backend, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := grpc.NewServer()
+	pb.RegisterDrive9GitBackendServer(g, resultBackend{verifier: verifier})
+	go g.Serve(backend)
+	defer g.Stop()
+	pair, err := cfg.Endpoints("test", a, func(ctx context.Context, op *Operation) error {
+		if e := op.Respond(204, nil); e != nil {
+			return e
+		}
+		return op.WriteBody(nil, true)
+	}, backend.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pair.Backend.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go pair.Listener.Serve(listener)
+	defer pair.Listener.Stop()
+	cc, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cc.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	start.HttpRequest.HasBody = false
+	start.HttpRequest.ContentLength = 0
+	client := pb.NewAGSGatewayClient(cc)
+	stream, e := client.Handle(ctx, grpc.PerRPCCredentials(verifier.credentials(start.SessionId+"|t|ws|1")))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_Start{Start: start}}); e != nil {
+		t.Fatal(e)
+	}
+	f, e := stream.Recv()
+	if e != nil || f.GetStarted() == nil {
+		t.Fatal(e, f)
+	}
+	f, e = stream.Recv()
+	if e != nil || f.GetHttpResponseHead().GetStatusCode() != 204 {
+		t.Fatal(e, f)
+	}
+	f, e = stream.Recv()
+	if e != nil || !f.GetHttpResponseChunk().GetEof() {
+		t.Fatal(e, f)
+	}
+	f, e = stream.Recv()
+	if e != nil || !f.GetFinish().GetCompleted() {
+		t.Fatal(e, f)
+	}
+	if _, e = stream.Recv(); e != io.EOF {
+		t.Fatal(e)
+	}
+	req := &pb.CoordinateAuthEpochRequest{TenantId: "t", FsId: "ws", FsGeneration: 1, ChangeId: "c", BumpMetaEpoch: true}
+	out, e := client.CoordinateAuthEpoch(ctx, req, grpc.PerRPCCredentials(verifier.credentials("epoch|c|t|ws|1")))
+	if e != nil || out.GetMetaAuthEpoch() != 10 {
+		t.Fatal(out, e)
+	}
+	st, e := pair.Gateway.Recover(ctx, &recoveryFixture{t: t}, pb.NewDrive9GitBackendClient(pair.Backend))
+	if e != nil || st != nil {
+		t.Fatal(e, st)
 	}
 }

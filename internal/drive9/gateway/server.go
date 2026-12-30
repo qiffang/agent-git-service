@@ -3,7 +3,7 @@ package gateway
 import (
 	"context"
 	"crypto/hkdf"
-	"crypto/hmac"
+
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,9 +13,7 @@ import (
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/peer"
+
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
@@ -35,10 +33,11 @@ type Authority interface {
 type Handler func(context.Context, *Operation) error
 type Server struct {
 	pb.UnimplementedAGSGatewayServer
-	token     string
-	key       []byte
-	authority Authority
-	handle    Handler
+	requireTLS bool
+	replay     replayWindow
+	key        []byte
+	authority  Authority
+	handle     Handler
 }
 
 type Operation struct {
@@ -56,32 +55,10 @@ func New(token string, a Authority, h Handler) (*Server, error) {
 	if e != nil {
 		return nil, e
 	}
-	return &Server{token: token, key: key, authority: a, handle: h}, nil
+	return &Server{replay: replayWindow{capacity: 65536}, key: key, authority: a, handle: h}, nil
 }
 
 func clean(id string) bool { return id != "" && !strings.ContainsAny(id, "|\x00\r\n") }
-
-func (s *Server) authenticated(ctx context.Context, binding string) bool {
-	p, ok := peer.FromContext(ctx)
-	if !ok || p == nil {
-		return false
-	}
-	tls, ok := p.AuthInfo.(credentials.TLSInfo)
-	if !ok || len(tls.State.VerifiedChains) == 0 {
-		return false
-	}
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		return false
-	}
-	exact := func(k, v string) bool {
-		values := md.Get(k)
-		return len(values) == 1 && hmac.Equal([]byte(values[0]), []byte(v))
-	}
-	mac := hmac.New(sha256.New, s.key)
-	mac.Write([]byte(binding))
-	return exact("authorization", "Bearer "+s.token) && exact("x-drive9-ags-binding", binding) && exact("x-drive9-ags-signature", hex.EncodeToString(mac.Sum(nil)))
-}
 
 func (s *Server) CoordinateAuthEpoch(ctx context.Context, b *pb.CoordinateAuthEpochRequest) (*pb.CoordinateAuthEpochResponse, error) {
 	if b == nil || !clean(b.ChangeId) || !clean(b.TenantId) || !clean(b.FsId) || b.FsGeneration < 1 || !b.BumpMetaEpoch || b.BumpDataEpoch || !s.authenticated(ctx, fmt.Sprintf("epoch|%s|%s|%s|%d", b.ChangeId, b.TenantId, b.FsId, b.FsGeneration)) {

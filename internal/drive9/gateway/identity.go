@@ -35,7 +35,7 @@ func ForegroundSubject(start *pb.SessionStart) (Subject, error) {
 		if !clean(p.ApiKeyId) || p.SubjectId != "drive9_apikey:"+url.QueryEscape(p.ApiKeyId) {
 			return Subject{}, ErrDenied
 		}
-	case "external_subject":
+	case "credential_lineage":
 		issuer, id, found := strings.Cut(p.SubjectId, ":")
 		if !found || !canonicalPart(issuer) || !canonicalPart(id) {
 			return Subject{}, ErrDenied

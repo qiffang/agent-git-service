@@ -2,11 +2,7 @@ package gateway
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
-	"encoding/hex"
+
 	"errors"
 	"io"
 	"strings"
@@ -16,9 +12,8 @@ import (
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
+
 	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/peer"
 )
 
 type auth struct {
@@ -74,10 +69,11 @@ func (w *wire) body(data string, end bool) {
 }
 
 func signed(ctx context.Context, s *Server, binding string) context.Context {
-	mac := hmac.New(sha256.New, s.key)
-	mac.Write([]byte(binding))
-	ctx = peer.NewContext(ctx, &peer.Peer{AuthInfo: credentials.TLSInfo{State: tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{{}}}}}})
-	return metadata.NewIncomingContext(ctx, metadata.Pairs("authorization", "Bearer test", "x-drive9-ags-binding", binding, "x-drive9-ags-signature", hex.EncodeToString(mac.Sum(nil))))
+	md, err := s.credentials(binding).GetRequestMetadata(ctx)
+	if err != nil {
+		panic(err)
+	}
+	return metadata.NewIncomingContext(ctx, metadata.New(md))
 }
 
 func setup(t *testing.T, h Handler) (*Server, *wire, *auth, *pb.SessionStart) {
@@ -91,7 +87,7 @@ func setup(t *testing.T, h Handler) (*Server, *wire, *auth, *pb.SessionStart) {
 	t.Cleanup(cancel)
 	id := strings.Repeat("a", 64)
 	w := &wire{ctx: signed(ctx, s, id+"|t|ws|1"), in: make(chan *pb.ServerFrame, 16), out: make(chan *pb.AGSFrame, 16)}
-	start := &pb.SessionStart{ProtocolVersion: 1, SessionId: id, OpId: "o", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 1, DataAuthEpoch: 2}, Principal: &pb.VerifiedPrincipal{SubjectType: "external_subject", SubjectId: "tidbcloud_iam:user", Space: "space", AllowedActions: []string{"read", "write"}}, Limits: &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli(), MaxFrameBytes: 4, MaxInflightOps: 8, MaxPushBytes: 32}, HttpRequest: &pb.HttpRequestMeta{Method: "POST", Path: "/x", HasBody: true, ContentLength: 4}}
+	start := &pb.SessionStart{ProtocolVersion: 1, SessionId: id, OpId: "o", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 1, DataAuthEpoch: 2}, Principal: &pb.VerifiedPrincipal{SubjectType: "credential_lineage", SubjectId: "tidbcloud_iam:user", Space: "space", AllowedActions: []string{"read", "write"}}, Limits: &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli(), MaxFrameBytes: 4, MaxInflightOps: 8, MaxPushBytes: 32}, HttpRequest: &pb.HttpRequestMeta{Method: "POST", Path: "/x", HasBody: true, ContentLength: 4}}
 	w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_Start{Start: start}}
 	return s, w, a, start
 }
@@ -114,11 +110,11 @@ func TestRejectBeforeAdmission(t *testing.T) {
 			case "expired":
 				start.Limits.DeadlineUnixMs = 0
 			case "no tls":
-				w.ctx = peer.NewContext(w.ctx, &peer.Peer{})
+				s.requireTLS = true
 			case "duplicate", "bad signature":
 				md, _ := metadata.FromIncomingContext(w.ctx)
 				if tc == "duplicate" {
-					md.Append("authorization", "Bearer test")
+					md.Append(bindingHeader, md.Get(bindingHeader)[0])
 				} else {
 					md.Set("x-drive9-ags-signature", "invalid")
 				}
@@ -143,6 +139,7 @@ func TestEpochBinding(t *testing.T) {
 	if out, e := s.CoordinateAuthEpoch(ctx, req); e != nil || out.MetaAuthEpoch != 10 {
 		t.Fatal(out, e)
 	}
+	ctx = signed(t.Context(), s, "epoch|c|t|ws|1")
 	req.MarkFsDeleted = true
 	if _, e := s.CoordinateAuthEpoch(ctx, req); e == nil {
 		t.Fatal("unconfirmed deletion")

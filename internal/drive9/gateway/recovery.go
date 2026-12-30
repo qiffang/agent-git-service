@@ -2,9 +2,7 @@ package gateway
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
+
 	"fmt"
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
@@ -15,22 +13,9 @@ import (
 
 // RecoverySource reauthorizes a durable work item and loads the exact
 // publication submitted to Drive9, including any non-atomic subset.
-// The client must be pinned to the configured regional mTLS endpoint.
+// The client must be pinned to the configured private regional endpoint.
 type RecoverySource interface {
 	PendingPublication(context.Context) (*pb.QueryOperationResultRequest, receive.Intent, error)
-}
-
-type bindingCredentials struct{ token, binding, signature string }
-
-func (c bindingCredentials) RequireTransportSecurity() bool { return true }
-func (c bindingCredentials) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
-	return map[string]string{"authorization": "Bearer " + c.token, "x-drive9-ags-binding": c.binding, "x-drive9-ags-signature": c.signature}, nil
-}
-
-func (s *Server) credentials(binding string) bindingCredentials {
-	mac := hmac.New(sha256.New, s.key)
-	mac.Write([]byte(binding))
-	return bindingCredentials{s.token, binding, hex.EncodeToString(mac.Sum(nil))}
 }
 
 // Recover queries a single durable result. It never retries a publication.

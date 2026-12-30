@@ -231,8 +231,7 @@ deployment. The adapter never returns a truncated listing as complete.
 
 ### internal/drive9/gateway
 
-The AGS Handle stream pairs one verified mTLS peer and signed binding with
-one operation. Configure a dedicated client CA for Drive9. Authority must
+The AGS Handle stream pairs one signed binding with one operation. Authority must
 persist single-use admission and enforce the metadata epoch. RepositoryPolicy
 returns authorized immutable repository identities within that scope.
 Handlers own completion of all work and must respect cancellation. They must
@@ -252,7 +251,7 @@ this package.
 A repository bind requires whole-repository read access even on a write
 operation. The first publication seals mutation admission for that binding.
 RecoverySource must load a reauthorized pending record with the submitted
-subset. Recover performs a single result lookup over a regional mTLS client.
+subset. Recover performs a single result lookup over a private regional client.
 Never pass a caller-selected backend or work item. Retain the fence and
 pending record on any unknown result. Only a confirmed abort permits
 business-level reconsideration. Never reissue PublishRefs during recovery.
@@ -271,3 +270,25 @@ Only a workspace_owner matching that FS may be considered for first-owner
 initialization. Maintenance principals cannot enter through Handle.
 Parsing a key grants no rights. Authority must check mapping, membership,
 generation, current policy and revocation independently.
+
+### Drive9 internal transport
+
+TransportFromEnvironment selects internal plaintext gRPC by default. This
+applies only to the private AGS endpoints. Public Drive9 HTTPS is unaffected.
+Configuring TLS requires all three DRIVE9_GIT_AGS_CA_FILE, DRIVE9_GIT_AGS_CERT_FILE
+and DRIVE9_GIT_AGS_KEY_FILE paths. Missing or invalid files stop initialization.
+The optional mode uses a dedicated client CA and TLS 1.3 mutual authentication.
+
+Only the derived signing key stays in the gateway. Every RPC signs the
+millisecond timestamp, random nonce and binding, separated by vertical bars.
+No Bearer value is sent. The local cache admits at most 65,536 nonce/binding
+pairs per instance over 120 seconds, rejects overflow and accepts clock skew
+up to 60 seconds. Durable single-use admission and change ID deduplication
+must cover replicas and restarts.
+
+The signature covers only the binding and freshness fields. It provides
+neither payload integrity nor confidentiality. Deployment requires a trusted,
+isolated network path in both directions with independent protection against
+observation and modification. Do not expose this transport publicly.
+A credential_lineage identifies one grant family. Its derived tickets share
+the mapping key and revocation lifecycle. A new family requires a new mapping.

@@ -30,7 +30,7 @@ func (f *recoveryFixture) QueryOperationResult(ctx context.Context, q *pb.QueryO
 	}
 	cred := opts[0].(grpc.PerRPCCredsCallOption).Creds
 	md, e := cred.GetRequestMetadata(ctx)
-	if !cred.RequireTransportSecurity() || e != nil || md["x-drive9-ags-binding"] != "result|o|t|ws|2" || q.OpId != "o" || q.FsGeneration != 2 {
+	if cred.RequireTransportSecurity() || len(md) != 4 || md["authorization"] != "" || e != nil || md["x-drive9-ags-binding"] != "result|o|t|ws|2" || q.OpId != "o" || q.FsGeneration != 2 {
 		f.t.Error("binding")
 	}
 	return f.out, f.err
