@@ -35,7 +35,8 @@ func (op *Operation) pushHTTP(ctx context.Context, policy RepositoryPolicy, pool
 	}
 	var session *PushSession
 	var report bytes.Buffer
-	err := pool.Run(ctx, op.start.Scope.TenantId, group, func(active context.Context) error {
+	cgi := &cgiGroup{Group: group}
+	err := pool.Run(ctx, op.start.Scope.TenantId, cgi, func(active context.Context) error {
 		stop := context.AfterFunc(active, func() { op.mux.cancel(active.Err()) })
 		defer stop()
 		delivered := make(chan struct{})
@@ -67,7 +68,7 @@ func (op *Operation) pushHTTP(ctx context.Context, policy RepositoryPolicy, pool
 			return ErrProtocol
 		}
 		// Match cgiHeaders and Gate.Report budgets. Never stream unverified status.
-		return op.pipeCGI(active, body, delivered, func(src io.Reader) error {
+		return op.pipeCGI(active, cgi, body, delivered, func(src io.Reader) error {
 			return bufferCGI(&report, src, pushReportBytes)
 		}, func(c context.Context, in, out *os.File) error {
 			return run(c, req, ep, l, native.LaunchLimits{TmpBytes: limits.TmpBytes, FileDescriptors: pool.Reservation().FileDescriptors}, in, out, push.trusted)

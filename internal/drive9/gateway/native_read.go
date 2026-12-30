@@ -62,7 +62,8 @@ func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group nati
 	if route.Receive && !route.Discovery || op.start.PushIntent != nil || op.start.HttpRequest.ContentLength > limits.BodyBytes {
 		return ErrProtocol
 	}
-	err = pool.Run(ctx, op.start.Scope.TenantId, group, func(active context.Context) error {
+	cgi := &cgiGroup{Group: group}
+	err = pool.Run(ctx, op.start.Scope.TenantId, cgi, func(active context.Context) error {
 		stop := context.AfterFunc(active, func() { op.mux.cancel(active.Err()) })
 		defer stop()
 		ep, l, e := op.NativeFiles(active, limits.UID, limits.GID, limits.IDBytes)
@@ -82,7 +83,7 @@ func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group nati
 		if e != nil {
 			return e
 		}
-		return op.pipeCGI(active, &body, nil, op.ForwardCGI, func(c context.Context, in, out *os.File) error {
+		return op.pipeCGI(active, cgi, &body, nil, op.ForwardCGI, func(c context.Context, in, out *os.File) error {
 			return run(c, req, ep, l, native.LaunchLimits{TmpBytes: limits.TmpBytes, FileDescriptors: pool.Reservation().FileDescriptors}, in, out)
 		})
 	})
@@ -92,14 +93,39 @@ func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group nati
 	return op.WriteBody(nil, true)
 }
 
-func (op *Operation) pipeCGI(ctx context.Context, body io.Reader, delivered chan<- struct{}, consume func(io.Reader) error, run func(context.Context, *os.File, *os.File) error) error {
-	in, w, err := os.Pipe()
+// The operation owns pipe allocation. Pool calls Verify only after it and
+// both I/O goroutines have joined, including on partial setup or cancellation.
+type cgiGroup struct {
+	native.Group
+	pipes []*os.File
+}
+
+func (g *cgiGroup) pipe() (*os.File, *os.File, error) {
+	r, w, err := os.Pipe()
+	if err == nil {
+		g.pipes = append(g.pipes, r, w)
+	}
+	return r, w, err
+}
+
+func (g *cgiGroup) Verify() error {
+	err := g.Group.Verify()
+	for _, f := range g.pipes {
+		if _, e := f.Stat(); !errors.Is(e, os.ErrClosed) {
+			err = errors.Join(err, native.ErrResidual, e)
+		}
+	}
+	return err
+}
+
+func (op *Operation) pipeCGI(ctx context.Context, group *cgiGroup, body io.Reader, delivered chan<- struct{}, consume func(io.Reader) error, run func(context.Context, *os.File, *os.File) error) error {
+	in, w, err := group.pipe()
 	if err != nil {
 		return err
 	}
 	defer in.Close()
 	defer w.Close()
-	r, out, err := os.Pipe()
+	r, out, err := group.pipe()
 	if err != nil {
 		return err
 	}

@@ -726,6 +726,13 @@ does not affect the result. They do not detect untracked duplicates or
 replace kernel connection and process checks. The base group must still
 verify other mounts and open resources.
 
+For both Smart HTTP paths the gateway records both ends of each CGI
+pipe as soon as it is allocated. After the operation and its I/O workers
+have returned, the pool requires both the underlying group verification
+and closed file objects for all allocated pipe ends. A partial setup
+checks only the pipes created. A cleanup failure retains the reservation
+and prevents a successful response EOF.
+
 The image always runs TestPrivateHTTP/direct. Without AGS_TEST_CGROUP_PARENT,
 TestPrivateHTTP/supervised and TestProcessLeaf explicitly skip. A passing
 direct run alone provides no evidence of supervised cleanup. With an

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -268,5 +269,67 @@ func TestRejectBeforeNativeStart(t *testing.T) {
 	})
 	if err != ErrProtocol || len(w.out) != 0 {
 		t.Fatal(err, len(w.out))
+	}
+}
+
+func TestCGIPipeVerification(t *testing.T) {
+	for _, mode := range []string{"none", "partial", "reader", "writer", "both-errors"} {
+		t.Run(mode, func(t *testing.T) {
+			base := readGroup{}
+			if mode == "both-errors" {
+				base.verify = io.ErrUnexpectedEOF
+			}
+			g := &cgiGroup{Group: base}
+			err := testNativePool().Run(t.Context(), "tenant", g, func(context.Context) error {
+				if mode == "none" {
+					return nil
+				}
+				r, w, e := g.pipe()
+				if e != nil {
+					return e
+				}
+				t.Cleanup(func() { r.Close(); w.Close() })
+				if mode != "reader" {
+					r.Close()
+				}
+				if mode != "writer" && mode != "both-errors" {
+					w.Close()
+				}
+				if mode == "partial" {
+					return io.ErrClosedPipe
+				}
+				return nil
+			})
+			leak := mode == "reader" || mode == "writer" || mode == "both-errors"
+			if errors.Is(err, native.ErrResidual) != leak || errors.Is(err, io.ErrUnexpectedEOF) != (mode == "both-errors") || errors.Is(err, io.ErrClosedPipe) != (mode == "partial") || (err == nil) != (mode == "none") {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestCGIPipeCancellation(t *testing.T) {
+	op := cgiOperation(t, discovery(), nil)
+	g := &cgiGroup{Group: readGroup{}}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	drained := make(chan struct{})
+	err := op.pipeCGI(ctx, g, bytes.NewReader(nil), nil, func(r io.Reader) error {
+		defer close(drained)
+		_, e := io.Copy(io.Discard, r)
+		return e
+	}, func(active context.Context, in, out *os.File) error {
+		cancel()
+		// Keep the child end open until cancellation interrupts the reader.
+		select {
+		case <-drained:
+			return active.Err()
+		case <-time.After(2 * time.Second):
+			return io.ErrNoProgress
+		}
+	})
+	verify := g.Verify()
+	if !errors.Is(err, context.Canceled) || errors.Is(err, io.ErrNoProgress) || !errors.Is(err, os.ErrClosed) || len(g.pipes) != 4 || verify != nil {
+		t.Fatal(err, len(g.pipes), verify)
 	}
 }
