@@ -7,14 +7,14 @@ import (
 	"github.com/ngaut/agent-git-service/internal/drive9/native"
 )
 
-// ReadHTTP handles Smart HTTP discovery and upload-pack on an already
-// authorized repository. The caller supplies one fresh resource group.
-func (op *Operation) ReadHTTP(ctx context.Context, pool *native.Pool, parent *os.File, base native.Group, limits ReadLimits) error {
+// ReadHTTP handles Smart HTTP discovery and upload-pack on a primary repository
+// bound after admission. The caller supplies one fresh resource group.
+func (op *Operation) ReadHTTP(ctx context.Context, pool *native.Pool, parent *os.File, base native.Group, limits ReadLimits, open ReadBinding) error {
 	group, err := pool.Supervise(parent, base)
 	if err != nil {
 		return err
 	}
-	return op.readHTTP(ctx, pool, group, limits, group.RunRead)
+	return op.readHTTP(ctx, pool, group, limits, open, group.RunRead)
 }
 
 // PushHTTP owns the primary binding and releases it before forwarding any

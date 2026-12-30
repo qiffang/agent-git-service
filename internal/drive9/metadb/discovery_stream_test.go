@@ -59,7 +59,7 @@ func TestOwnerCreationAfterLostBind(t *testing.T) {
 	var s *gateway.Server
 	var err error
 	s, err = gateway.New("fixture", a, func(ctx context.Context, op *gateway.Operation) error {
-		repo, e := a.OpenOwnerDiscovery(ctx, op, s, b)
+		repo, e := a.openSmartRead(ctx, op, s, b)
 		if e != nil {
 			return e
 		}
@@ -78,8 +78,14 @@ func TestOwnerCreationAfterLostBind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, id := range []string{"a", "b", "c"} {
+	for _, id := range []string{"a", "d", "e", "b", "c", "f", "0"} {
 		st := ownerStart()
+		if id == "d" || id == "f" {
+			st.HttpRequest.RawQuery = "service=git-upload-pack"
+		}
+		if id == "e" || id == "0" {
+			st.Principal.AllowedActions = []string{"read", "write"}
+		}
 		st.ProtocolVersion = 1
 		st.SessionId = strings.Repeat(id, 64)
 		st.OpId = id
@@ -92,14 +98,26 @@ func TestOwnerCreationAfterLostBind(t *testing.T) {
 		io.WriteString(mac, stamp+"|"+nonce+"|"+binding)
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("x-drive9-ags-timestamp", stamp, "x-drive9-ags-nonce", nonce, "x-drive9-ags-binding", binding, "x-drive9-ags-signature", hex.EncodeToString(mac.Sum(nil))))
-		w := &discoveryStream{ctx: ctx, in: make(chan *pb.ServerFrame, 1), drop: i == 0}
+		w := &discoveryStream{ctx: ctx, in: make(chan *pb.ServerFrame, 1), drop: id == "a"}
 		w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_Start{Start: st}}
 		e := s.Handle(w)
 		cancel()
-		if (e != nil) != w.drop || w.finished == w.drop || f.owner.repoNext != 12 || f.owner.repo.ready == w.drop || w.bind.GetRepoId() != "11" || w.bind.CreateIfMissing != w.drop || b.calls != min(i, 1) {
-			t.Fatal(i, e, w.bind, f.owner, b.calls)
+		if id == "d" || id == "e" {
+			// Neither clone discovery nor a writer lacking create permission may
+			// consume the pending creation or look up its result.
+			if e == nil || w.finished || w.bind != nil || b.calls != 0 || f.owner.repo.ready || f.owner.repoNext != 12 {
+				t.Fatal(id, e, w.bind, f.owner, b.calls)
+			}
+			continue
 		}
-		if i == 0 && w.bind.OpId != "create:a" || i > 0 && (w.bind.OpId != id || w.bind.Mode != pb.AccessMode_ACCESS_MODE_READ_ONLY) {
+		expectedQueries := 1
+		if w.drop {
+			expectedQueries = 0
+		}
+		if (e != nil) != w.drop || w.finished == w.drop || f.owner.repoNext != 12 || f.owner.repo.ready == w.drop || w.bind.GetRepoId() != "11" || w.bind.CreateIfMissing != w.drop || b.calls != expectedQueries {
+			t.Fatal(id, e, w.bind, f.owner, b.calls)
+		}
+		if w.drop && w.bind.OpId != "create:a" || !w.drop && (w.bind.OpId != id || w.bind.Mode != pb.AccessMode_ACCESS_MODE_READ_ONLY) {
 			t.Fatal(w.bind)
 		}
 	}

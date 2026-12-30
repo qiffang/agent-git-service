@@ -150,12 +150,10 @@ func (peerReadPolicy) ResolveRepository(_ context.Context, _ *pb.SessionStart, _
 
 // Use real Git but substitute a temporary empty bare repository for FUSE.
 func checkPeerUpload(ctx context.Context, op *Operation, dir string) error {
-	r, _, err := op.bind(ctx, peerReadPolicy{}, pb.RepoSlot_REPO_SLOT_PRIMARY)
-	if err != nil {
-		return err
+	open := func(active context.Context) (io.Closer, error) {
+		return op.Repository(active, peerReadPolicy{}, pb.RepoSlot_REPO_SLOT_PRIMARY)
 	}
-	defer r.Close()
-	return op.readHTTP(ctx, testNativePool(), readGroup{}, ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 4096}, func(c context.Context, q native.CGI, _ *filepipe.Endpoint, l adapter.Launch, _ native.LaunchLimits, in, out *os.File) error {
+	return op.readHTTP(ctx, testNativePool(), readGroup{}, ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 4096}, open, func(c context.Context, q native.CGI, _ *filepipe.Endpoint, l adapter.Launch, _ native.LaunchLimits, in, out *os.File) error {
 		if q.Protocol != "version=2" || q.Receive || q.Discovery || l.Writable != 0 {
 			return ErrProtocol
 		}

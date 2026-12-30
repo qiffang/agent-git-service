@@ -416,7 +416,14 @@ on any ambiguity. This lookup never mutates metadata or retries BindRepo.
 
 ### First owner push discovery
 
-OpenOwnerDiscovery is for authorized owner receive-pack discovery only.
+On Linux, metadb.Authority.SmartHTTP dispatches an admitted operation.
+Receive-pack POST always uses PushHTTP and its frozen intent check.
+Discovery and upload-pack use ReadHTTP. Only owner receive-pack discovery
+with create permission selects OpenOwnerDiscovery. Other reads require
+an existing ready repository. Never retry a failed owner bind as a read.
+The caller supplies a fresh execution group and the same authority used
+for admission. This does not enable a production listener.
+
 The action policy must cover the exact target, including creation for a
 missing name. A workspace-local counter serializes absent names. Recheck
 the name after locking the counter, insert a pending reservation and
@@ -635,10 +642,15 @@ checks both denial and acceptance against a simulated publisher and
 verifies the final report. No real Drive9 storage or pack writes are
 exercised by this fixture.
 
-Linux Operation.ReadHTTP takes a live read-only primary binding and a
-fresh execution group from its caller. The group must reserve space for
-the upload-pack negotiation buffer (BodyBytes plus allocation overhead)
-and independently verify teardown. The caller closes the binding afterwards.
+Linux Operation.ReadHTTP takes a primary repository opener and a fresh
+execution group. Invoke the opener only after pool admission. For discovery
+validate the CGI request first so a malformed GET or capacity rejection
+cannot trigger repository creation. Upload-pack binds read-only before
+reading negotiation bytes because the peer may wait for BindRepo.
+The operation closes the binding before group verification. A close error
+retains the slot and prevents a successful response EOF. The group must
+reserve space for the upload-pack negotiation buffer (BodyBytes plus
+allocation overhead) and independently verify teardown.
 Only discovery and upload-pack may use this path. Both declared and streamed
 negotiation lengths are bounded. CGI output may stream before process exit,
 but final EOF requires successful input delivery, Git exit and group cleanup.

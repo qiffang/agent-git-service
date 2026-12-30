@@ -208,3 +208,17 @@ func (a *Authority) ResolveRepository(ctx context.Context, start *pb.SessionStar
 	}
 	return &pb.BindRepoRequest{Slot: slot, Space: route.Space, RepoName: route.Repo, RepoId: strconv.FormatInt(d.current.id, 10), Mode: mode}, nil
 }
+
+// Only owner push discovery with create permission may reserve a name.
+// Any failure in that path is final, including an unknown creation result.
+func (a *Authority) openSmartRead(ctx context.Context, op *gateway.Operation, server *gateway.Server, backend pb.Drive9GitBackendClient) (*gitstore.RepoSession, error) {
+	start := op.Start()
+	route, err := gateway.ParseSmart(start)
+	if err != nil || start.PushIntent != nil || route.Receive && !route.Discovery {
+		return nil, gateway.ErrDenied
+	}
+	if _, err = gateway.OwnerDiscovery(start); err == nil {
+		return a.OpenOwnerDiscovery(ctx, op, server, backend)
+	}
+	return op.Repository(ctx, a, pb.RepoSlot_REPO_SLOT_PRIMARY)
+}

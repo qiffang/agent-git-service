@@ -25,18 +25,35 @@ func (readGroup) ClosePipes() error           { return nil }
 func (g readGroup) Verify() error             { return g.verify }
 
 func TestNativeReadHTTP(t *testing.T) {
-	for _, name := range []string{"discovery", "upload", "writable", "receive", "overflow", "declared", "stalled", "bad CGI", "exit", "cleanup"} {
+	for _, name := range []string{"discovery", "upload", "writable", "receive", "overflow", "declared", "stalled", "bad CGI", "exit", "cleanup", "invalid-header", "denied", "nil-binding", "close-error"} {
 		t.Run(name, func(t *testing.T) {
 			st := discovery()
 			st.Limits = &pb.SessionLimits{MaxPushBytes: 128}
 			w := &wire{ctx: t.Context(), out: make(chan *pb.AGSFrame, 8)}
 			op := cgiOperation(t, st, w)
 			m := op.mux
-			m.bound[1] = &repository{m: m, writable: name == "writable"}
+			opened, closed := 0, 0
+			open := func(context.Context) (io.Closer, error) {
+				opened++
+				if name == "denied" {
+					return nil, ErrDenied
+				}
+				if name == "nil-binding" {
+					return nil, nil
+				}
+				m.bound[1] = &repository{m: m, writable: name == "writable"}
+				return bindingClose(func() error {
+					closed++
+					if name == "close-error" {
+						return io.ErrClosedPipe
+					}
+					return nil
+				}), nil
+			}
 			m.eof = true
 			want := ""
 			kind := "git-receive-pack-advertisement"
-			if name != "discovery" {
+			if name != "discovery" && name != "invalid-header" {
 				want = "0000"
 				kind = "git-upload-pack-result"
 				st.HttpRequest = &pb.HttpRequestMeta{Method: "POST", Path: "/gs1/demo.git/git-upload-pack", ContentLength: -1, HasBody: true, Headers: map[string]*pb.HeaderValues{"Content-Type": {Values: []string{"application/x-git-upload-pack-request"}}}}
@@ -60,6 +77,9 @@ func TestNativeReadHTTP(t *testing.T) {
 					m.ended.Store(true)
 				}
 			}
+			if name == "invalid-header" {
+				st.HttpRequest.Headers = map[string]*pb.HeaderValues{"Git-Protocol": {Values: []string{"bad\x00"}}}
+			}
 			group := readGroup{}
 			if name == "cleanup" {
 				group.verify = io.ErrClosedPipe
@@ -71,7 +91,7 @@ func TestNativeReadHTTP(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()
 			called := false
-			err := op.readHTTP(ctx, testNativePool(), group, ReadLimits{UID: 1001, GID: 1002, IDBytes: 8192, TmpBytes: 1 << 20, BodyBytes: 4}, func(_ context.Context, req native.CGI, ep *filepipe.Endpoint, l adapter.Launch, lim native.LaunchLimits, in, out *os.File) error {
+			err := op.readHTTP(ctx, testNativePool(), group, ReadLimits{UID: 1001, GID: 1002, IDBytes: 8192, TmpBytes: 1 << 20, BodyBytes: 4}, open, func(_ context.Context, req native.CGI, ep *filepipe.Endpoint, l adapter.Launch, lim native.LaunchLimits, in, out *os.File) error {
 				called = true
 				data, e := io.ReadAll(in)
 				if e != nil || string(data) != want || req.Length != int64(len(want)) || req.Discovery != (want == "") || req.Receive != req.Discovery || ep == nil || l.Writable != 0 || lim.TmpBytes != 1<<20 || lim.FileDescriptors != 128 {
@@ -89,7 +109,15 @@ func TestNativeReadHTTP(t *testing.T) {
 				return nil
 			})
 			success := name == "discovery" || name == "upload"
-			if success != (err == nil) || op.res.complete() != success || called != (success || name == "bad CGI" || name == "exit" || name == "cleanup") {
+			wantRun := success || name == "bad CGI" || name == "exit" || name == "cleanup" || name == "close-error"
+			wantClose := wantRun || name == "writable" || name == "stalled" || name == "overflow"
+			if (opened == 1) != (wantClose || name == "denied" || name == "nil-binding") || (closed == 1) != wantClose || opened > 1 || closed > 1 {
+				t.Fatal(opened, closed)
+			}
+			if name == "close-error" && (!errors.Is(err, native.ErrResidual) || !errors.Is(err, io.ErrClosedPipe)) {
+				t.Fatal(err)
+			}
+			if success != (err == nil) || op.res.complete() != success || called != wantRun {
 				t.Fatal(err, called, op.res.complete())
 			}
 			if name == "stalled" && !errors.Is(err, context.DeadlineExceeded) || name == "cleanup" && !errors.Is(err, native.ErrResidual) || name == "exit" && !errors.Is(err, io.ErrUnexpectedEOF) {
@@ -164,6 +192,20 @@ func TestBusyPushBeforeBind(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+	}
+	stRead := discovery()
+	stRead.Limits = &pb.SessionLimits{MaxPushBytes: 4096}
+	readWire := &wire{ctx: ctx, out: make(chan *pb.AGSFrame, 4)}
+	read := cgiOperation(t, stRead, readWire)
+	readErr := read.readHTTP(ctx, pool, readGroup{}, ReadLimits{TmpBytes: 4096, BodyBytes: 4096}, func(context.Context) (io.Closer, error) {
+		t.Error("repository opened while tenant busy")
+		return nil, ErrProtocol
+	}, func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, native.LaunchLimits, *os.File, *os.File) error {
+		t.Error("discovery launched while tenant busy")
+		return ErrProtocol
+	})
+	if readErr != nil || !read.res.complete() || readWire.next(t).GetHttpResponseHead().GetStatusCode() != 429 || !readWire.next(t).GetHttpResponseChunk().GetEof() {
+		t.Fatal("busy discovery", readErr)
 	}
 	s, w, _, st := setup(t, func(c context.Context, op *Operation) error {
 		return op.pushHTTP(c, policy{"repo"}, pool, readGroup{}, ReadLimits{TmpBytes: 4096, BodyBytes: 4096}, func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, native.LaunchLimits, *os.File, *os.File, *receive.Gate) error {
@@ -255,7 +297,7 @@ func TestRejectBeforeNativeStart(t *testing.T) {
 	pool := testNativePool()
 	group := forbiddenStart{t: t}
 	limits := ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: pool.Reservation().TmpBytes + 1, BodyBytes: 4096}
-	err := op.readHTTP(t.Context(), pool, group, limits, func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, native.LaunchLimits, *os.File, *os.File) error {
+	err := op.readHTTP(t.Context(), pool, group, limits, func(context.Context) (io.Closer, error) { t.Error("bound over-budget"); return nil, ErrProtocol }, func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, native.LaunchLimits, *os.File, *os.File) error {
 		return nil
 	})
 	if err != ErrProtocol {
@@ -333,3 +375,7 @@ func TestCGIPipeCancellation(t *testing.T) {
 		t.Fatal(err, len(g.pipes), verify)
 	}
 }
+
+type bindingClose func() error
+
+func (f bindingClose) Close() error { return f() }

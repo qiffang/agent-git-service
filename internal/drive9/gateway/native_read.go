@@ -49,10 +49,12 @@ func (l ReadLimits) fits(slot native.Resources, push bool) bool {
 
 type readRunner func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, native.LaunchLimits, *os.File, *os.File) error
 
-// readHTTP requires a live primary binding. Its owner closes the repository
-// after this call. A partial CGI response must never receive a success EOF.
-func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group native.Group, limits ReadLimits, run readRunner) error {
-	if op == nil || op.mux == nil || op.start.GetScope() == nil || op.start.GetLimits() == nil || pool == nil || group == nil || run == nil || !limits.fits(pool.Reservation(), false) {
+// ReadBinding opens the primary repository on this operation. The gateway
+// invokes it only after admission and discovery validation and owns the result.
+type ReadBinding func(context.Context) (io.Closer, error)
+
+func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group native.Group, limits ReadLimits, open ReadBinding, run readRunner) error {
+	if op == nil || op.mux == nil || op.start.GetScope() == nil || op.start.GetLimits() == nil || pool == nil || group == nil || open == nil || run == nil || !limits.fits(pool.Reservation(), false) {
 		return ErrProtocol
 	}
 	route, err := ParseSmart(op.start)
@@ -66,6 +68,22 @@ func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group nati
 	err = pool.Run(ctx, op.start.Scope.TenantId, cgi, func(active context.Context) error {
 		stop := context.AfterFunc(active, func() { op.mux.cancel(active.Err()) })
 		defer stop()
+		var req native.CGI
+		var e error
+		if route.Discovery {
+			req, e = op.cgiRequest(0)
+			if e != nil {
+				return e
+			}
+		}
+		binding, e := open(active)
+		if e != nil {
+			return e
+		}
+		if binding == nil {
+			return ErrProtocol
+		}
+		defer func() { cgi.closeErr = binding.Close() }()
 		ep, l, e := op.NativeFiles(active, limits.UID, limits.GID, limits.IDBytes)
 		if e != nil {
 			return e
@@ -73,15 +91,16 @@ func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group nati
 		if l.Writable != 0 {
 			return ErrProtocol
 		}
+		// Upload peers may wait for the read-only bind before sending data.
 		var body bytes.Buffer
 		if !route.Discovery {
 			if e = bufferCGI(&body, op, limits.BodyBytes); e != nil {
 				return e
 			}
-		}
-		req, e := op.cgiRequest(int64(body.Len()))
-		if e != nil {
-			return e
+			req, e = op.cgiRequest(int64(body.Len()))
+			if e != nil {
+				return e
+			}
 		}
 		return op.pipeCGI(active, cgi, &body, nil, op.ForwardCGI, func(c context.Context, in, out *os.File) error {
 			return run(c, req, ep, l, native.LaunchLimits{TmpBytes: limits.TmpBytes, FileDescriptors: pool.Reservation().FileDescriptors}, in, out)
@@ -97,7 +116,8 @@ func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group nati
 // both I/O goroutines have joined, including on partial setup or cancellation.
 type cgiGroup struct {
 	native.Group
-	pipes []*os.File
+	pipes    []*os.File
+	closeErr error
 }
 
 func (g *cgiGroup) pipe() (*os.File, *os.File, error) {
@@ -109,7 +129,7 @@ func (g *cgiGroup) pipe() (*os.File, *os.File, error) {
 }
 
 func (g *cgiGroup) Verify() error {
-	err := g.Group.Verify()
+	err := errors.Join(g.Group.Verify(), g.closeErr)
 	for _, f := range g.pipes {
 		if _, e := f.Stat(); !errors.Is(e, os.ErrClosed) {
 			err = errors.Join(err, native.ErrResidual, e)
