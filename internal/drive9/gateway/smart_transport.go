@@ -1,0 +1,43 @@
+package gateway
+
+import (
+	"context"
+
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+)
+
+// Reject incompatible routes before metadata admission can enroll an owner.
+// POST bodies and the exact frozen updates are still checked during dispatch.
+type smartAuthority struct{ Authority }
+
+func (a smartAuthority) Admit(ctx context.Context, st *pb.SessionStart) (uint64, error) {
+	r, err := ParseSmart(st)
+	if err != nil || (r.Receive && !r.Discovery) != (st.PushIntent != nil) {
+		return 0, ErrDenied
+	}
+	if r.Discovery {
+		if _, err := (&Operation{start: st}).cgiRequest(0); err != nil {
+			return 0, ErrDenied
+		}
+	}
+	return a.Authority.Admit(ctx, st)
+}
+
+// SmartEndpoints binds recovery to this listener's signer and configured
+// backend. Serving starts only after both dependencies have been initialized.
+func (t Transport) SmartEndpoints(token string, a Authority, backend string, dispatch func(context.Context, *Operation, *Server, pb.Drive9GitBackendClient) error) (*Endpoints, error) {
+	if a == nil || dispatch == nil {
+		return nil, ErrProtocol
+	}
+	var server *Server
+	var client pb.Drive9GitBackendClient
+	endpoints, err := t.Endpoints(token, smartAuthority{a}, func(ctx context.Context, op *Operation) error {
+		return dispatch(ctx, op, server, client)
+	}, backend)
+	if err != nil {
+		return nil, err
+	}
+	server = endpoints.Gateway
+	client = pb.NewDrive9GitBackendClient(endpoints.Backend)
+	return endpoints, nil
+}

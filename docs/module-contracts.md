@@ -416,6 +416,14 @@ on any ambiguity. This lookup never mutates metadata or retries BindRepo.
 
 ### First owner push discovery
 
+On Linux, metadb.Authority.SmartEndpoints constructs the private gRPC
+service and its outbound recovery client together. Before durable admission,
+reject routes outside Smart HTTP, incompatible push intent presence and
+invalid discovery CGI metadata. The authority still checks membership and
+policy. Only the dispatch path verifies the actual push body against the
+intent. Supply a fresh unstarted group per call and keep the delegated
+parent open through shutdown. The caller owns listener and client shutdown.
+
 On Linux, metadb.Authority.SmartHTTP dispatches an admitted operation.
 Receive-pack POST always uses PushHTTP and its frozen intent check.
 Discovery and upload-pack use ReadHTTP. Only owner receive-pack discovery
