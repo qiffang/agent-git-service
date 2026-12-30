@@ -1,0 +1,154 @@
+//go:build drive9_tidb
+
+package metadb
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
+)
+
+// Use an isolated database provisioned from schema.sql. Each run uses a
+// new fixture prefix. Never rewrite existing workspaces or delete test rows.
+func TestTiDBAdmission(t *testing.T) {
+	dsn := os.Getenv("DRIVE9_AGS_ISOLATED_TEST_DSN")
+	if dsn == "" {
+		t.Skip("isolated TiDB fixture required")
+	}
+	setup, e := sql.Open("mysql", dsn)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer setup.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	k := scope{"fixture-" + uuid.NewString(), "ws"}
+	sub := "test:subject"
+	for j := 0; j < 16; j++ {
+		if _, e = setup.ExecContext(ctx, "INSERT INTO perm_gates (tenant_id,fs_id,shard,auth_epoch,fs_deleted,fs_generation) VALUES (?,?,?,1,0,1)", k.tenant, k.fs, j); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if _, e = setup.ExecContext(ctx, "INSERT INTO ags_subjects (tenant_id,fs_id,subject_type,subject_id,user_id,fs_generation) VALUES (?,?,?,?,1,1)", k.tenant, k.fs, "credential_lineage", sub); e != nil {
+		t.Fatal(e)
+	}
+	id := strings.ReplaceAll(uuid.NewString()+uuid.NewString(), "-", "")
+	expiry := time.Now().Add(time.Minute).UnixMilli()
+	for _, fs := range []string{k.fs, "empty"} {
+		for _, p := range []struct {
+			q    string
+			args []any
+		}{
+			{gate, []any{k.tenant, fs, 0}}, {lockGate, []any{k.tenant, fs, 0}}, {advance, []any{2, false, k.tenant, fs, 0}},
+			{mapping, []any{k.tenant, fs, "credential_lineage", sub, 1}},
+			{pinned, []any{k.tenant, fs, id, 1, "op", 1, "credential_lineage", sub, expiry}},
+			{change, []any{k.tenant, fs, "change"}},
+		} {
+			checkPointPlan(t, ctx, setup, p.q, p.args...)
+		}
+	}
+	req := &pb.SessionStart{OpId: "op", SessionId: id, Scope: &pb.WorkspaceScope{TenantId: k.tenant, FsId: k.fs, FsGeneration: 1, DataAuthEpoch: 1}, Principal: &pb.VerifiedPrincipal{SubjectType: "credential_lineage", SubjectId: sub}, Limits: &pb.SessionLimits{DeadlineUnixMs: expiry}}
+	var replicas []*Authority
+	for range 2 {
+		s, e := Open(dsn)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer s.Close()
+		a, e := s.WithPolicy(testMembership{})
+		if e != nil {
+			t.Fatal(e)
+		}
+		replicas = append(replicas, a)
+	}
+	var wins atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for _, a := range replicas {
+		wg.Go(func() {
+			<-start
+			epoch, err := a.Admit(ctx, req)
+			if err == nil && epoch == 1 {
+				wins.Add(1)
+			} else if !errors.Is(err, gateway.ErrDenied) {
+				t.Error(epoch, err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if wins.Load() != 1 {
+		t.Fatal("single-use admission", wins.Load())
+	}
+	if e := replicas[1].Check(ctx, req, 1); e != nil {
+		t.Fatal(e)
+	}
+	bump := &pb.CoordinateAuthEpochRequest{TenantId: k.tenant, FsId: k.fs, FsGeneration: 1, ChangeId: "change", BumpMetaEpoch: true}
+	for _, a := range replicas {
+		wg.Go(func() {
+			out, e := a.Bump(ctx, bump)
+			if e != nil || out.GetMetaAuthEpoch() != 2 {
+				t.Error(out, e)
+			}
+		})
+	}
+	wg.Wait()
+	if e := replicas[0].Check(ctx, req, 1); !errors.Is(e, gateway.ErrDenied) {
+		t.Fatal("old epoch", e)
+	}
+}
+
+type testMembership struct{}
+
+func (testMembership) Authorize(_ context.Context, _ *pb.SessionStart, user int64, epoch uint64) error {
+	if user != 1 || epoch != 1 {
+		return gateway.ErrDenied
+	}
+	return nil
+}
+
+func checkPointPlan(t *testing.T, ctx context.Context, db *sql.DB, q string, args ...any) {
+	t.Helper()
+	rows, e := db.QueryContext(ctx, "EXPLAIN "+q, args...)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer rows.Close()
+	cols, e := rows.Columns()
+	if e != nil {
+		t.Fatal(e)
+	}
+	var point bool
+	for rows.Next() {
+		vals := make([]sql.NullString, len(cols))
+		dest := make([]any, len(vals))
+		for i := range vals {
+			dest[i] = &vals[i]
+		}
+		if e := rows.Scan(dest...); e != nil {
+			t.Fatal(e)
+		}
+		op := vals[0].String
+		t.Log(q, op)
+		if strings.Contains(op, "Scan") {
+			t.Fatalf("scan requires plan review: %s", op)
+		}
+		point = point || strings.Contains(op, "Point_Get")
+	}
+	if e := rows.Err(); e != nil {
+		t.Fatal(e)
+	}
+	if !point {
+		t.Fatal("point access unproven", q)
+	}
+}
