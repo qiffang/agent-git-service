@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
+
 	"github.com/ngaut/agent-git-service/internal/drive9/adapter"
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
@@ -21,28 +24,40 @@ func TestNativePushHTTP(t *testing.T) {
 	old, next, ref := strings.Repeat("1", 40), strings.Repeat("0", 40), "refs/heads/topic"
 	line := old + " " + next + " " + ref
 	body := packet(line+"\x00report-status-v2 delete-refs") + "0000"
-	for _, name := range []string{"stream", "buffer", "too large", "denied", "no hook", "unconfirmed", "conflict", "exit", "cleanup", "oversize report", "incomplete"} {
+	for _, name := range []string{"stream", "empty EOF", "buffer", "cancel stream", "cancel buffer", "too large", "denied", "no hook", "unconfirmed", "conflict", "exit", "cleanup", "oversize report", "incomplete"} {
 		t.Run(name, func(t *testing.T) {
+			cancelBody := name == "cancel stream" || name == "cancel buffer"
+			buffered := name == "buffer" || name == "cancel buffer"
+			inputRead := make(chan struct{})
 			group := readGroup{}
 			if name == "cleanup" {
 				group.verify = io.ErrClosedPipe
 			}
 			limits := ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 1}
-			if name == "buffer" {
+			if buffered {
 				limits.BodyBytes = int64(len(body))
 			}
-			publish := name != "too large" && name != "no hook" && name != "unconfirmed" && name != "incomplete"
-			success := name == "stream" || name == "buffer" || name == "denied" || name == "no hook"
+			publish := !cancelBody && name != "too large" && name != "no hook" && name != "unconfirmed" && name != "incomplete"
+			success := name == "empty EOF" || name == "stream" || name == "buffer" || name == "denied" || name == "no hook"
 			status := "ok " + ref + "\n"
 			if name == "denied" || name == "no hook" || name == "conflict" {
 				status = "ng " + ref + " denied\n"
 			}
 			runner := func(ctx context.Context, q native.CGI, _ *filepipe.Endpoint, l adapter.Launch, _ uint64, in, out *os.File, gate *receive.Gate) error {
-				if name == "too large" || !q.Receive || q.Discovery || l.Writable != 1 {
+				if name == "too large" || name == "cancel buffer" || !q.Receive || q.Discovery || l.Writable != 1 {
 					t.Error("invalid launch")
 					return ErrProtocol
 				}
 				hook := packet("version=1") + "0000" + packet(line) + "0000"
+				if name == "cancel stream" {
+					// All declared bytes have arrived, but the sender has not verified EOF.
+					got := make([]byte, len(body))
+					if _, err := io.ReadFull(in, got); err != nil || string(got) != body {
+						return ErrProtocol
+					}
+					close(inputRead)
+					return gate.Serve(ctx, strings.NewReader(hook), io.Discard)
+				}
 				if name == "incomplete" {
 					c, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 					defer cancel()
@@ -77,7 +92,7 @@ func TestNativePushHTTP(t *testing.T) {
 			st.HttpRequest.Path = "/space/repo.git/git-receive-pack"
 			st.HttpRequest.Headers = map[string]*pb.HeaderValues{"Content-Type": {Values: []string{"application/x-git-receive-pack-request"}}}
 			st.HttpRequest.ContentLength = int64(len(body))
-			if name == "buffer" || name == "too large" {
+			if buffered || name == "too large" {
 				st.HttpRequest.ContentLength = -1
 			}
 			if name == "incomplete" {
@@ -86,9 +101,24 @@ func TestNativePushHTTP(t *testing.T) {
 			st.Limits.MaxFrameBytes = 4096
 			st.Limits.MaxPushBytes = 4096
 			st.PushIntent = &pb.FrozenPushIntent{ReportStatusV2: true, Refs: []*pb.ExpectedRefIntent{{RefName: ref, OldOid: old, NewOid: next}}}
-			w.body(body, name != "incomplete")
+			w.body(body, !cancelBody && name != "incomplete" && name != "empty EOF")
 			done := run(s, w)
 			w.bindReply(t, 1)
+			if name == "empty EOF" {
+				w.body("", true)
+			}
+			if name == "cancel stream" {
+				select {
+				case <-inputRead:
+				case err := <-done:
+					t.Fatal("ended before receiving body", err)
+				case <-w.ctx.Done():
+					t.Fatal("runner did not receive body")
+				}
+			}
+			if cancelBody {
+				w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_Cancel{Cancel: &pb.RevokeOrCancel{Reason: "invalid_request_body"}}}
+			}
 			if publish {
 				q := w.next(t).GetFsRequest()
 				if q.GetPublishRefs().GetSource() != "proc_receive" || q.MutSeq != 1 {
@@ -96,7 +126,11 @@ func TestNativePushHTTP(t *testing.T) {
 				}
 				w.reply(&pb.FsResponse{ReqSeq: q.ReqSeq, MutSeq: q.MutSeq, RefStatuses: []*pb.RefPublishStatus{{RefName: ref, Ok: name != "denied", CommittedOid: next}}})
 			}
-			if e := <-done; (e == nil) != success {
+			e := <-done
+			if cancelBody && (grpcstatus.Code(e) != codes.Aborted || w.ctx.Err() != nil) {
+				t.Fatal("expected abort before deadline", e, w.ctx.Err())
+			}
+			if (e == nil) != success {
 				t.Fatal(e)
 			}
 			if success {
