@@ -520,3 +520,15 @@ The file endpoint reads independently of the single serial repository
 call. It buffers at most one complete pending request and aborts on
 overflow. EOF cancels the in-flight call and signals Lost immediately.
 A blocked call continues to count towards cleanup until it returns.
+
+Linux mount staging runs only in the trusted per-operation PID 1 helper.
+It requires a distinct mount namespace from its parent, a FUSE device
+and fixed, root-owned, non-writable-by-others image directories under
+/usr/local/lib/ags-root. The image and its ancestors must be immutable.
+After recursively making propagation private, stage a nonrecursive
+read-only runtime bind, a size-limited private tmpfs and a single FUSE
+mount at /repo.git inside that runtime. The repository mount forbids
+devices, set-ID and execution, omits allow_other and enforces MS_RDONLY
+for read-only bindings. No Git process may start on any setup failure.
+Exit the helper on failure to discard the entire mount namespace.
+Staging alone does not change root or authorize command execution.
