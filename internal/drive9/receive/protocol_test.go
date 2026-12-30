@@ -127,7 +127,7 @@ func TestGitPush(t *testing.T) {
 			t.Fatal(err)
 		}
 		updates := []Update{{zero, id, a.Ref}, {zero, id, b.Ref}}
-		gate, err := New(Intent{Updates: updates, Atomic: atomic, Options: []string{"test-option"}}, func(ctx context.Context, i Intent) (map[string]bool, error) {
+		gate, err := New(Intent{Updates: updates, Atomic: atomic, PushOptions: true, Options: []string{"test-option"}}, func(ctx context.Context, i Intent) (map[string]bool, error) {
 			if len(i.Updates) != 2 || i.Atomic != atomic {
 				return nil, ErrProtocol
 			}
@@ -193,7 +193,7 @@ func TestRelayIncomplete(t *testing.T) {
 	var in bytes.Buffer
 	packet(&in, "version=1")
 	flush(&in)
-	if Relay(io.Discard, &in) == nil {
+	if Relay(&in, io.Discard, &bytes.Buffer{}) == nil {
 		t.Fatal("accepted missing status")
 	}
 }

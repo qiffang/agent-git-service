@@ -3,7 +3,6 @@
 package main
 
 import (
-	"io"
 	"net"
 	"os"
 	"time"
@@ -19,14 +18,10 @@ func main() {
 		os.Exit(1)
 	}
 	defer c.Close()
-	go func() {
-		if _, err := io.Copy(c, os.Stdin); err != nil {
-			c.Close()
-			return
-		}
-		c.(*net.UnixConn).CloseWrite()
-	}()
-	if err := receive.Relay(os.Stdout, c); err != nil {
+	if err := c.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		os.Exit(1)
+	}
+	if err := receive.Relay(os.Stdin, os.Stdout, c); err != nil {
 		os.Exit(1)
 	}
 }

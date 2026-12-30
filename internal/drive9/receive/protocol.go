@@ -22,9 +22,9 @@ const zero = "0000000000000000000000000000000000000000"
 
 type Update struct{ Old, New, Ref string }
 type Intent struct {
-	Updates []Update
-	Atomic  bool
-	Options []string
+	Updates             []Update
+	Atomic, PushOptions bool
+	Options             []string
 }
 
 // Publish drains file writes and returns durable per-ref outcomes only.
@@ -53,10 +53,10 @@ func parse(s string) (Update, error) {
 	return Update{f[0], f[1], f[2]}, nil
 }
 func New(i Intent, p Publish) (*Gate, error) {
-	if p == nil || len(i.Updates) == 0 || len(i.Updates) > 4096 || len(i.Options) > 4096 {
+	if len(i.Options) > 0 && !i.PushOptions || p == nil || len(i.Updates) == 0 || len(i.Updates) > 4096 || len(i.Options) > 4096 {
 		return nil, ErrProtocol
 	}
-	g := &Gate{expected: map[string]Update{}, atomicPush: i.Atomic, options: append([]string(nil), i.Options...), publish: p}
+	g := &Gate{expected: map[string]Update{}, atomicPush: i.Atomic, readOptions: i.PushOptions, options: append([]string(nil), i.Options...), publish: p}
 	total := 0
 	for _, u := range i.Updates {
 		line := u.Old + " " + u.New + " " + u.Ref
@@ -74,7 +74,7 @@ func New(i Intent, p Publish) (*Gate, error) {
 	}
 	for _, o := range i.Options {
 		total += len(o) + 4
-		if total > 1<<20 || len(o)+4 > 65520 || strings.ContainsAny(o, "\x00\n") {
+		if total > 1<<20 || len(o)+4 > 65520 || !printable(o) {
 			return nil, ErrProtocol
 		}
 	}
@@ -117,7 +117,7 @@ func (g *Gate) negotiate(r io.Reader, w io.Writer) error {
 		return ErrProtocol
 	}
 	version, features, _ := strings.Cut(strings.TrimSuffix(s, "\n"), "\x00")
-	if version != "version=1" {
+	if version != "version=1" || features != "" && !printable(features) {
 		return ErrProtocol
 	}
 	seen := map[string]bool{}
@@ -127,10 +127,10 @@ func (g *Gate) negotiate(r io.Reader, w io.Writer) error {
 		}
 		seen[f] = true
 	}
-	if seen["atomic"] != g.atomicPush || len(g.options) > 0 && !seen["push-options"] {
+	if seen["atomic"] != g.atomicPush || g.readOptions != seen["push-options"] {
 		return ErrProtocol
 	}
-	g.readOptions = seen["push-options"]
+
 	if features != "" {
 		version += "\x00" + features
 	}
@@ -140,7 +140,7 @@ func (g *Gate) negotiate(r io.Reader, w io.Writer) error {
 	return flush(w)
 }
 func (g *Gate) commands(r io.Reader) (Intent, error) {
-	req := Intent{Atomic: g.atomicPush}
+	req := Intent{Atomic: g.atomicPush, PushOptions: g.readOptions}
 	seen := map[string]bool{}
 	for {
 		s, end, err := read(r)
@@ -181,6 +181,9 @@ func (g *Gate) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	if !g.used.CompareAndSwap(false, true) {
 		return ErrProtocol
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := g.negotiate(r, w); err != nil {
 		return err
 	}
@@ -207,8 +210,22 @@ func (g *Gate) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 			status = "ok " + u.Ref
 		}
 		if err := packet(w, status); err != nil {
-			return err
+			return errors.Join(ErrUnknown, err)
 		}
 	}
-	return flush(w)
+	if err := flush(w); err != nil {
+		return errors.Join(ErrUnknown, err)
+	}
+	return nil
+}
+func printable(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < 32 || s[i] > 126 {
+			return false
+		}
+	}
+	return true
 }
