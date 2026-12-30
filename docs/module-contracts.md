@@ -679,17 +679,22 @@ placement must fail. Never migrate a running PID as a fallback.
 
 Stop new launches before cgroup.kill. Join all kill calls and reap children
 before removal. Only a complete cgroup.events with one populated 0 confirms
-an empty subtree. Missing controls, failed verification and removal failures
-must retain the slot. This check covers tasks only. Namespace, FUSE and
+an empty subtree. Before launch, missing or malformed controls fail startup.
+If the unused leaf is removed and its descriptors close successfully,
+the pool releases the slot. Incomplete rollback keeps it quarantined.
+After launch, unreadable or malformed events and unconfirmed cleanup
+retain the slot. This check covers tasks only. Namespace, FUSE and
 pipe cleanup still require separate evidence. Linux Operation.ReadHTTP and Operation.PushHTTP wrap
 the caller's resource group with Pool.Supervise. The delegated parent
 must outlive the pool and all pending teardown. Construction checks for
 an empty leaf and exercises cgroup.kill before allowing the first launch.
 Both init and adapter use the same leaf. Stop serializes with Start of
 each command and closes launch admission before killing the group.
-Verify runs after the operation and all stop calls have joined. Failure
-to remove a busy leaf retains its handle for one final kill, verification
-and removal attempt. Permanent failure closes the handle and quarantines
+Verify runs after the operation and all stop calls have joined. A valid
+populated 1 or EBUSY during removal keeps the descriptor open. Reissue
+kill and recheck every 50 ms for up to 30 seconds. Confirmed empty state
+and successful removal supersede transient busy observations. The pool's
+five-second timeout and thirty-second draining rule still apply. Permanent failure closes the handle and quarantines
 the slot. The base group must independently verify mounts and connections.
 TestPrivateHTTP uses the low-level runner when AGS_TEST_CGROUP_PARENT
 is absent. With an exclusively delegated parent, the same read and push

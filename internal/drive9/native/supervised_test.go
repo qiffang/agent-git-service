@@ -6,10 +6,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"reflect"
+	"syscall"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 type fakeControl struct {
@@ -31,12 +34,13 @@ func (f *fakeControl) launch(*exec.Cmd) error {
 	}
 	return f.step("launch")
 }
-func (f *fakeControl) kill() error    { return f.step("kill") }
-func (f *fakeControl) verify() error  { return f.step("verify") }
-func (f *fakeControl) dispose() error { return f.step("remove") }
+func (f *fakeControl) kill() error     { return f.step("kill") }
+func (f *fakeControl) verify() error   { return f.step("verify") }
+func (f *fakeControl) closeDir() error { return f.step("close") }
+func (f *fakeControl) remove() error   { return f.step("remove") }
 
 func TestSupervisedLifecycle(t *testing.T) {
-	for _, fail := range []string{"", "create", "partial", "launch", "kill", "verify", "remove", "base"} {
+	for _, fail := range []string{"", "create", "partial", "launch", "kill", "verify", "remove", "close", "base"} {
 		t.Run(fail, func(t *testing.T) {
 			p := testNativePool()
 			base := new(group)
@@ -62,7 +66,7 @@ func TestSupervisedLifecycle(t *testing.T) {
 				}
 				return g.launch(nil)
 			})
-			residual := fail == "partial" || fail == "kill" || fail == "verify" || fail == "remove" || fail == "base"
+			residual := fail == "partial" || fail == "kill" || fail == "verify" || fail == "remove" || fail == "base" || fail == "close"
 			if (err == nil) != (fail == "") || (fail != "" && !errors.Is(err, io.ErrClosedPipe)) || errors.Is(err, ErrResidual) != residual || (p.active != 0) != residual {
 				t.Fatal(err, p.active)
 			}
@@ -71,7 +75,7 @@ func TestSupervisedLifecycle(t *testing.T) {
 			}
 			_ = g.StopProcesses()
 			_ = g.Verify()
-			want := []string{"create", "launch", "launch", "kill", "verify", "remove"}
+			want := []string{"create", "launch", "launch", "kill", "verify", "remove", "close"}
 			switch fail {
 			case "create":
 				want = want[:1]
@@ -110,4 +114,86 @@ func TestSupervisedStopDuringLaunch(t *testing.T) {
 			t.Fatal(c.calls)
 		}
 	})
+}
+
+type drainingControl struct {
+	fakeControl
+	populated, busy int
+}
+
+func (c *drainingControl) verify() error {
+	if c.populated > 0 {
+		c.populated--
+		return checkEmpty("populated 1\n")
+	}
+	return c.fakeControl.verify()
+}
+func (c *drainingControl) remove() error {
+	if c.busy > 0 {
+		c.busy--
+		return errors.Join(ErrResidual, syscall.EBUSY)
+	}
+	return c.fakeControl.remove()
+}
+
+func TestSupervisedDrain(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		populated, busy int
+		retained        bool
+	}{
+		{"async kill", 2, 0, false}, {"busy after empty", 0, 2, false}, {"both", 1, 1, false}, {"never empty", 1000, 0, true}, {"never removable", 0, 1000, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := testNativePool()
+				c := &drainingControl{populated: tc.populated, busy: tc.busy}
+				g := &Supervised{base: new(group), create: func() (processControl, error) { return c, nil }}
+				start := time.Now()
+				err := p.Run(t.Context(), "t", g, success)
+				if tc.retained {
+					if !errors.Is(err, ErrResidual) {
+						t.Fatal(err)
+					}
+					time.Sleep(31 * time.Second)
+					synctest.Wait()
+					if p.Ready() || p.active != 1 || p.residual != 1 {
+						t.Fatal("unconfirmed group reused")
+					}
+				} else if err != nil || p.active != 0 || !p.Ready() || time.Since(start) < 100*time.Millisecond {
+					t.Fatal("transient failure retained", err, p.active)
+				}
+				if c.calls[len(c.calls)-1] != "close" || c.calls[0] != "kill" {
+					t.Fatal(c.calls)
+				}
+			})
+		})
+	}
+}
+func TestSupervisedPreflightRollback(t *testing.T) {
+	for _, failure := range []string{"missing", "denied", "malformed", "populated", "remove", "close"} {
+		t.Run(failure, func(t *testing.T) {
+			p := testNativePool()
+			c := &fakeControl{fail: failure}
+			g := &Supervised{base: new(group), create: func() (processControl, error) {
+				err := probeLeaf(func(string) (string, error) {
+					switch failure {
+					case "missing":
+						return "", os.ErrNotExist
+					case "malformed":
+						return "bad\n", nil
+					case "populated":
+						return "populated 1\n", nil
+					}
+					return "populated 0\n", nil
+				}, func(string, string) error { return os.ErrPermission })
+				return nil, rollbackLeaf(err, c.remove, c.closeDir)
+			}}
+			err := p.Run(t.Context(), "t", g, func(context.Context) error { t.Error("started"); return nil })
+			retained := failure == "remove" || failure == "close"
+			if err == nil || errors.Is(err, ErrResidual) != retained || (p.active != 0) != retained || !reflect.DeepEqual(c.calls, []string{"remove", "close"}) {
+				t.Fatal(err, p.active, c.calls)
+			}
+		})
+	}
 }

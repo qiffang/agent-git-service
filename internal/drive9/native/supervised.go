@@ -7,13 +7,16 @@ import (
 	"errors"
 	"os/exec"
 	"sync"
+	"syscall"
+	"time"
 )
 
 type processControl interface {
 	launch(*exec.Cmd) error
 	kill() error
 	verify() error
-	dispose() error
+	remove() error
+	closeDir() error
 }
 
 // Supervised adds process accounting to a fresh resource group. Pool
@@ -89,9 +92,50 @@ func (g *Supervised) StopProcesses() error {
 func (g *Supervised) Verify() error {
 	g.verifyOnce.Do(func() {
 		if g.control != nil {
-			g.verifyErr = errors.Join(g.control.verify(), g.control.dispose())
+			g.verifyErr = disposeLeaf(g.control)
 		}
 		g.verifyErr = errors.Join(g.verifyErr, g.base.Verify())
 	})
 	return g.verifyErr
+}
+
+// No command has been started. Only incomplete rollback keeps the slot.
+func rollbackLeaf(cause error, remove, closeDir func() error) error {
+	if err := errors.Join(remove(), closeDir()); err != nil {
+		return errors.Join(cause, ErrResidual, err)
+	}
+	return cause
+}
+
+// SIGKILL does not synchronously drain a subtree. Retry only positive
+// evidence of tasks or a busy removal, keeping the descriptor until done.
+func disposeLeaf(c processControl) (err error) {
+	defer func() {
+		if e := c.closeDir(); e != nil {
+			err = errors.Join(err, ErrResidual, e)
+		}
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		e := c.verify()
+		if e != nil && e != errPopulated {
+			return errors.Join(ErrResidual, e, c.remove())
+		}
+		if e == nil {
+			e = c.remove()
+			if e == nil {
+				return nil
+			}
+			if !errors.Is(e, syscall.EBUSY) {
+				return errors.Join(ErrResidual, e)
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return errors.Join(ErrResidual, e)
+		}
+		if killErr := c.kill(); killErr != nil {
+			return errors.Join(ErrResidual, killErr, c.remove())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }

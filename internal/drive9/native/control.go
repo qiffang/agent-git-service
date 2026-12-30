@@ -1,9 +1,12 @@
 package native
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 )
+
+var errPopulated = fmt.Errorf("%w: tasks still present", ErrResidual)
 
 // Only a complete cgroup.events snapshot with exactly one populated
 // field can confirm that the group and its descendants have no tasks.
@@ -11,7 +14,7 @@ func checkEmpty(events string) error {
 	if !strings.HasSuffix(events, "\n") {
 		return ErrResidual
 	}
-	found := false
+	found, busy := false, false
 	for line := range strings.Lines(events) {
 		k, v, ok := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
 		if !ok || k == "" || strings.ContainsAny(k, "\t\r") {
@@ -21,11 +24,15 @@ func checkEmpty(events string) error {
 			return ErrResidual
 		}
 		if k == "populated" {
-			if found || v != "0" {
+			if found || (v != "0" && v != "1") {
 				return ErrResidual
 			}
 			found = true
+			busy = v == "1"
 		}
+	}
+	if busy {
+		return errPopulated
 	}
 	if !found {
 		return ErrResidual
@@ -65,7 +72,7 @@ func probeLeaf(read func(string) (string, error), write func(string, string) err
 		return err
 	}
 	if err = checkEmpty(events); err != nil {
-		return err
+		return ErrUnavailable
 	}
 	return write("cgroup.kill", "1")
 }

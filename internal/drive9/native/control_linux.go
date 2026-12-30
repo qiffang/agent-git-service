@@ -43,7 +43,7 @@ func newProcessLeaf(parent *os.File, r Resources) (*processLeaf, error) {
 		}
 	}
 	if err != nil {
-		return nil, errors.Join(err, g.remove(), g.closeDir())
+		return nil, rollbackLeaf(err, g.remove, g.closeDir)
 	}
 	return g, nil
 }
@@ -109,16 +109,6 @@ func (g *processLeaf) remove() error {
 		return errors.Join(ErrResidual, err)
 	}
 	return nil
-}
-
-// dispose owns the final retry. On permanent failure close the descriptor
-// and quarantine the reservation until the pod is replaced.
-func (g *processLeaf) dispose() error {
-	err := g.remove()
-	if errors.Is(err, unix.EBUSY) && g.dir != nil {
-		err = errors.Join(g.kill(), g.verify(), g.remove())
-	}
-	return errors.Join(err, g.closeDir())
 }
 
 // Supervise borrows the delegated parent for the full pool lifetime,
