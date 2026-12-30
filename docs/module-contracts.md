@@ -709,7 +709,15 @@ directory relative to that same open descriptor. After child teardown,
 Verify requires ENOENT there, retrying a present directory every 50 ms
 for up to 30 seconds. A lost readiness record after init starts, missing
 initial observation, lookup error or close error prevents slot release.
-The base group must still verify mount cleanup and other open resources.
+The supervisor also reads its own /proc/self/mountinfo before launch,
+after observing the child connection and during final verification. The
+image must supply /usr/local/lib/ags-root as a directory in its filesystem.
+A mount at or below that directory in the parent blocks execution. A final
+read failure or remaining mount prevents slot release. The check reads
+the mount table without accessing an unserved FUSE path. This covers
+the parent runtime tree only. The base group must still verify other
+mounts and open resources.
+
 The image always runs TestPrivateHTTP/direct. Without AGS_TEST_CGROUP_PARENT,
 TestPrivateHTTP/supervised and TestProcessLeaf explicitly skip. A passing
 direct run alone provides no evidence of supervised cleanup. With an

@@ -67,6 +67,7 @@ func readMountReady(src io.Reader, expected [32]byte) (uint32, error) {
 // A missing directory is evidence only after a positive observation.
 type connectionWatch struct {
 	claimed  atomic.Bool
+	parent   func() error
 	closeDir func() error
 	exists   func(uint32) (bool, error)
 	pending  bool
@@ -82,9 +83,15 @@ func (w *connectionWatch) observe(id uint32) error {
 		return ErrResidual
 	}
 	w.id = id
+	if w.parent != nil {
+		return w.parent()
+	}
 	return nil
 }
 func (w *connectionWatch) verifyGone() (err error) {
+	if w.parent != nil {
+		defer func() { err = errors.Join(err, w.parent()) }()
+	}
 	if w.closeDir != nil {
 		defer func() { err = errors.Join(err, w.closeDir()) }()
 	}
@@ -108,4 +115,32 @@ func (w *connectionWatch) verifyGone() (err error) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// Only the private init may mount at or below the immutable runtime path.
+// Do not stat the mount targets: the adapter may not be serving yet.
+func checkParentMounts(src io.Reader, root string) error {
+	scan := bufio.NewScanner(src)
+	seenRoot := false
+	for scan.Scan() {
+		left, right, ok := strings.Cut(scan.Text(), " - ")
+		fields := strings.Fields(left)
+		if !ok || len(fields) < 6 || len(strings.Fields(right)) < 3 || !strings.HasPrefix(fields[4], "/") {
+			return syscall.EINVAL
+		}
+		target := fields[4]
+		if target == root || strings.HasPrefix(target, root+"/") {
+			return ErrResidual
+		}
+		if target == "/" {
+			seenRoot = true
+		}
+	}
+	if err := scan.Err(); err != nil {
+		return err
+	}
+	if !seenRoot {
+		return syscall.EINVAL
+	}
+	return nil
 }

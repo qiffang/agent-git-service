@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 )
@@ -81,5 +82,38 @@ func TestConnectionWatch(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestParentMounts(t *testing.T) {
+	const root = "/usr/local/lib/ags-root"
+	const base = "1 0 8:1 / / rw - ext4 /dev/root rw\n"
+	mount := func(target string) string { return "2 1 0:2 / " + target + " rw shared:1 - tmpfs tmpfs rw\n" }
+	if err := checkParentMounts(strings.NewReader(base+mount(root+"-other/tmp")), root); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"", "/tmp", "/repo.git", "/run/ags", "/other/nested"} {
+		if err := checkParentMounts(strings.NewReader(base+mount(root+suffix)), root); !errors.Is(err, ErrResidual) {
+			t.Fatal(suffix, err)
+		}
+	}
+	for _, data := range []string{"", mount("/elsewhere"), base + "malformed\n", base + mount("relative"), base + "1 0 8:1 / / rw - ext4\n"} {
+		if checkParentMounts(strings.NewReader(data), root) == nil {
+			t.Fatal(data)
+		}
+	}
+	if err := checkParentMounts(io.MultiReader(strings.NewReader(base), iotest.ErrReader(io.ErrClosedPipe)), root); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatal(err)
+	}
+}
+
+func TestParentMountBlocksRelease(t *testing.T) {
+	checks := 0
+	w := connectionWatch{pending: true, parent: func() error { checks++; return ErrResidual }, exists: func(uint32) (bool, error) { return checks == 0, nil }}
+	if !errors.Is(w.observe(42), ErrResidual) || w.id != 42 {
+		t.Fatal("accepted visible mount or lost connection identity")
+	}
+	if !errors.Is(w.verifyGone(), ErrResidual) || checks != 2 {
+		t.Fatal("accepted remaining parent mount", checks)
 	}
 }

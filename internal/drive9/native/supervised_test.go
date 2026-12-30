@@ -199,13 +199,16 @@ func TestSupervisedPreflightRollback(t *testing.T) {
 }
 
 func TestSupervisedConnectionCleanup(t *testing.T) {
-	for _, mode := range []string{"gone", "lost-ready", "lookup", "close"} {
+	for _, mode := range []string{"gone", "lost-ready", "lookup", "close", "parent-mount"} {
 		t.Run(mode, func(t *testing.T) {
 			p := testNativePool()
 			g := &Supervised{base: new(group), create: func() (processControl, error) { return new(fakeControl), nil }}
 			closed := 0
 			err := p.Run(t.Context(), "t", g, func(context.Context) error {
 				g.watch.pending = true
+				if mode == "parent-mount" {
+					g.watch.parent = func() error { return ErrResidual }
+				}
 				g.watch.closeDir = func() error {
 					closed++
 					if mode == "close" {

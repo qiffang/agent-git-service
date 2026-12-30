@@ -10,7 +10,17 @@ import (
 
 // Linux fs/fuse/control.c names each connection with fc->dev.
 func (w *connectionWatch) prepare() error {
-	return w.openControl("/sys/fs/fuse/connections")
+	if err := w.openControl("/sys/fs/fuse/connections"); err != nil {
+		return err
+	}
+	w.parent = func() error {
+		info, err := os.Open("/proc/self/mountinfo")
+		if err != nil {
+			return err
+		}
+		return errors.Join(checkParentMounts(info, gitRoot), info.Close())
+	}
+	return w.parent()
 }
 
 func (w *connectionWatch) openControl(path string) error {
