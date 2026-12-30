@@ -561,3 +561,17 @@ disposable Linux runner provisioned for private namespaces, mount,
 pivot_root, credential changes, and /dev/fuse. Keep the image offline
 during the test and provide no host directories or service credentials.
 Image construction alone does not exercise the kernel fixture.
+
+Linux ags-init runs once as PID 1 in private PID, IPC, network and mount
+namespaces. Version 1 handles read-only upload-pack and both discovery
+routes. It rejects writable mounts and receive-pack POST. FD 3 holds the
+device, 4 the fixed big-endian initRecord followed by up to 8192 protocol
+bytes and EOF, 5 the readiness writer and 6 the release reader. The parent
+must supply a fresh nonce and actual parent namespace IDs. No adapter
+ticket or arbitrary environment is accepted. After pivot and identity
+checks, init returns the SHA-256 digest of the complete record and EOF.
+The parent must verify this on the private pipe, start and verify the
+associated adapter, then send that digest and EOF on the release pipe.
+The digest correlates the two steps and does not authenticate a peer.
+Only standard streams reach the fixed Git HTTP command. Failure exits
+the helper. This entry point alone enables no gateway traffic.

@@ -12,15 +12,6 @@ import (
 // Nothing below the tree can be selected by a request or a repository.
 const gitRoot = "/usr/local/lib/ags-root"
 
-// mountSpec contains no file-channel ticket. The parent opens /dev/fuse
-// once and retains a duplicate for the adapter until this step completes.
-type mountSpec struct {
-	ParentMountNS uint64
-	UID, GID      uint32
-	Writable      uint8
-	TmpBytes      uint64
-}
-
 func (s mountSpec) prepare(device *os.File) error {
 	if device == nil || os.Getpid() != 1 {
 		return unix.EPERM
