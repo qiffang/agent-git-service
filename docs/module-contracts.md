@@ -317,3 +317,11 @@ change ID. No automatic cleanup or retry is enabled here.
 Scripted driver tests cover control flow only. Verify actual point plans,
 including empty keys, lock contention, lost acknowledgements and recovery
 on an isolated TiDB before deployment.
+
+A change on an already deleted workspace of the same generation advances
+the epoch and returns the tombstone. The receipt stores the requested
+delete bit separately from the effective state. A matching retry returns
+the original result. Changing the intent under the same ID fails.
+Session expiry is capped at 15 minutes before admission. Oversize scope,
+subject and operation keys are permanent denials. Measure check counts
+and total time per large pack alongside point plans and revocation latency.

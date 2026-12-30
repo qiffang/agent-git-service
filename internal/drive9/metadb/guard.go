@@ -26,12 +26,26 @@ const (
 	gate      = "SELECT auth_epoch,fs_deleted,fs_generation FROM perm_gates WHERE tenant_id=? AND fs_id=? AND shard=?"
 	lockGate  = gate + " FOR UPDATE"
 	advance   = "UPDATE perm_gates SET auth_epoch=?,fs_deleted=? WHERE tenant_id=? AND fs_id=? AND shard=?"
-	change    = "SELECT auth_epoch,fs_deleted,fs_generation FROM ags_epoch_changes WHERE tenant_id=? AND fs_id=? AND change_id=?"
-	record    = "INSERT INTO ags_epoch_changes (tenant_id,fs_id,change_id,auth_epoch,fs_deleted,fs_generation) VALUES (?,?,?,?,?,?)"
+	change    = "SELECT auth_epoch,fs_deleted,fs_generation,requested_delete FROM ags_epoch_changes WHERE tenant_id=? AND fs_id=? AND change_id=?"
+	record    = "INSERT INTO ags_epoch_changes (tenant_id,fs_id,change_id,auth_epoch,fs_deleted,fs_generation,requested_delete) VALUES (?,?,?,?,?,?,?)"
 	claim     = "INSERT INTO ags_sessions (tenant_id,fs_id,session_id,fs_generation,op_id,expires_ms,user_id,auth_epoch,subject_type,subject_id) VALUES (?,?,?,?,?,?,?,?,?,?)"
 	pinned    = "SELECT user_id FROM ags_sessions WHERE tenant_id=? AND fs_id=? AND session_id=? AND fs_generation=? AND op_id=? AND auth_epoch=? AND subject_type=? AND subject_id=? AND expires_ms=?"
 	mapping   = "SELECT user_id FROM ags_subjects WHERE tenant_id=? AND fs_id=? AND subject_type=? AND subject_id=? AND fs_generation=?"
 )
+
+func singleTable(refs *ast.TableRefsClause) bool {
+	if refs == nil || refs.TableRefs == nil || refs.TableRefs.Right != nil || refs.TableRefs.On != nil {
+		return false
+	}
+	src, ok := refs.TableRefs.Left.(*ast.TableSource)
+	if !ok || src.AsName.O != "" {
+		return false
+	}
+	t, ok := src.Source.(*ast.TableName)
+	return ok && t.Schema.O == "" && t.AsOf == nil && len(t.PartitionNames) == 0 && len(t.IndexHints) == 0
+}
+
+func plain(c *ast.ColumnName) bool { return c != nil && c.Schema.O == "" && c.Table.O == "" }
 
 func keys(e ast.ExprNode) ([]string, bool) {
 	b, ok := e.(*ast.BinaryOperationExpr)
@@ -48,7 +62,7 @@ func keys(e ast.ExprNode) ([]string, bool) {
 	}
 	col, ok := b.L.(*ast.ColumnNameExpr)
 	_, param := b.R.(ast.ParamMarkerExpr)
-	if b.Op != opcode.EQ || !ok || !param {
+	if b.Op != opcode.EQ || !ok || !param || !plain(col.Name) {
 		return nil, false
 	}
 	return []string{col.Name.Name.O}, true
@@ -66,13 +80,22 @@ func audit(q string) error {
 	var ok bool
 	switch n := node.(type) {
 	case *ast.SelectStmt:
+		if !singleTable(n.From) || n.With != nil || n.Having != nil || n.GroupBy != nil || n.OrderBy != nil || n.Limit != nil || n.SelectIntoOpt != nil || len(n.WindowSpecs) != 0 || n.Fields == nil {
+			return errScope
+		}
+		for _, f := range n.Fields.Fields {
+			c, ok := f.Expr.(*ast.ColumnNameExpr)
+			if !ok || !plain(c.Name) || f.AsName.O != "" {
+				return errScope
+			}
+		}
 		names, ok = keys(n.Where)
 	case *ast.UpdateStmt:
-		if len(n.List) != 2 {
+		if !singleTable(n.TableRefs) || n.MultipleTable || n.With != nil || n.Order != nil || n.Limit != nil || len(n.List) != 2 {
 			return errScope
 		}
 		for _, a := range n.List {
-			if a.Column.Name.O == "tenant_id" || a.Column.Name.O == "fs_id" {
+			if !plain(a.Column) || a.Column.Name.L == "tenant_id" || a.Column.Name.L == "fs_id" {
 				return errScope
 			}
 			if _, param := a.Expr.(ast.ParamMarkerExpr); !param {
@@ -81,10 +104,15 @@ func audit(q string) error {
 		}
 		names, ok = keys(n.Where)
 	case *ast.InsertStmt:
-		if len(n.Lists) != 1 || len(n.OnDuplicate) != 0 || len(n.Lists[0]) != len(n.Columns) {
+		if !singleTable(n.Table) || n.IsReplace || n.IgnoreErr || n.Select != nil || len(n.Lists) != 1 || len(n.OnDuplicate) != 0 || len(n.Lists[0]) != len(n.Columns) {
 			return errScope
 		}
+		seen := map[string]bool{}
 		for j, c := range n.Columns {
+			if !plain(c) || seen[c.Name.L] {
+				return errScope
+			}
+			seen[c.Name.L] = true
 			if _, param := n.Lists[0][j].(ast.ParamMarkerExpr); !param {
 				return errScope
 			}

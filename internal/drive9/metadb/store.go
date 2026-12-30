@@ -96,7 +96,7 @@ func exactlyOne(result sql.Result, e error) error {
 // Bump serializes changes on the same pre-provisioned shards as admission.
 // A lost commit acknowledgement is reconciled with the same change ID.
 func (s *Store) Bump(ctx context.Context, b *pb.CoordinateAuthEpochRequest) (*pb.CoordinateAuthEpochResponse, error) {
-	if b == nil || !b.BumpMetaEpoch || b.BumpDataEpoch || b.FsGeneration < 1 || b.ChangeId == "" || len(b.ChangeId) > 255 {
+	if b == nil || b.TenantId == "" || b.FsId == "" || len(b.TenantId) > 255 || len(b.FsId) > 255 || !b.BumpMetaEpoch || b.BumpDataEpoch || b.FsGeneration < 1 || b.ChangeId == "" || len(b.ChangeId) > 255 {
 		return nil, errState
 	}
 	k := scope{b.TenantId, b.FsId}
@@ -113,9 +113,11 @@ func (s *Store) Bump(ctx context.Context, b *pb.CoordinateAuthEpochRequest) (*pb
 			}
 			current = v
 		}
-		prior, e := readState(tx.QueryRowContext(ctx, change, k.tenant, k.fs, b.ChangeId))
+		var prior state
+		var requested bool
+		e := tx.QueryRowContext(ctx, change, k.tenant, k.fs, b.ChangeId).Scan(&prior.epoch, &prior.deleted, &prior.generation, &requested)
 		if e == nil {
-			if prior.generation != current.generation || prior.epoch > current.epoch || prior.deleted != b.MarkFsDeleted || prior.deleted && !current.deleted {
+			if prior.generation != current.generation || prior.epoch > current.epoch || prior.epoch < 1 || requested != b.MarkFsDeleted || requested && !prior.deleted || prior.epoch == current.epoch && prior.deleted != current.deleted || prior.deleted && !current.deleted {
 				return errState
 			}
 			final = prior
@@ -124,16 +126,16 @@ func (s *Store) Bump(ctx context.Context, b *pb.CoordinateAuthEpochRequest) (*pb
 		if !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
-		if current.deleted || current.epoch == math.MaxInt64 {
+		if current.epoch == math.MaxInt64 {
 			return errState
 		}
-		final = state{current.epoch + 1, b.MarkFsDeleted, current.generation}
+		final = state{current.epoch + 1, current.deleted || b.MarkFsDeleted, current.generation}
 		for shard := 0; shard < 16; shard++ {
 			if e = exactlyOne(tx.ExecContext(ctx, advance, final.epoch, final.deleted, k.tenant, k.fs, shard)); e != nil {
 				return e
 			}
 		}
-		return exactlyOne(tx.ExecContext(ctx, record, k.tenant, k.fs, b.ChangeId, final.epoch, final.deleted, final.generation))
+		return exactlyOne(tx.ExecContext(ctx, record, k.tenant, k.fs, b.ChangeId, final.epoch, final.deleted, final.generation, b.MarkFsDeleted))
 	})
 	if err != nil {
 		return nil, err
@@ -179,10 +181,10 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 	if e != nil {
 		return 0, e
 	}
-	if len(sub.ID) > 2048 || start.OpId == "" || len(start.OpId) > 255 || len(start.SessionId) != 64 || start.Limits == nil {
-		return 0, errScope
+	if len(sub.TenantID) > 255 || len(sub.FSID) > 255 || len(sub.ID) > 2048 || start.OpId == "" || len(start.OpId) > 255 || len(start.SessionId) != 64 || start.Limits == nil {
+		return 0, gateway.ErrDenied
 	}
-	if _, err := hex.DecodeString(start.SessionId); err != nil || start.Limits.DeadlineUnixMs <= time.Now().UnixMilli() {
+	if _, err := hex.DecodeString(start.SessionId); err != nil || start.Limits.DeadlineUnixMs <= time.Now().UnixMilli() || start.Limits.DeadlineUnixMs > time.Now().Add(15*time.Minute).UnixMilli() {
 		return 0, gateway.ErrDenied
 	}
 	id := strings.ToLower(start.SessionId)

@@ -9,6 +9,7 @@ CREATE TABLE ags_epoch_changes (
  tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
  change_id VARBINARY(255) NOT NULL, auth_epoch BIGINT NOT NULL,
  fs_deleted BOOLEAN NOT NULL, fs_generation BIGINT NOT NULL,
+ requested_delete BOOLEAN NOT NULL,
  PRIMARY KEY (tenant_id,fs_id,change_id)
 );
 CREATE TABLE ags_sessions (

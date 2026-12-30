@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -45,7 +46,13 @@ func (f *fake) Commit() error {
 	return nil
 }
 
-func (f *fake) Rollback() error { f.rollbacks++; return nil }
+func (f *fake) Rollback() error {
+	f.rollbacks++
+	if f.fail == "lost" {
+		return io.EOF
+	}
+	return nil
+}
 
 func (f *fake) PrepareContext(_ context.Context, q string) (driver.Stmt, error) {
 	f.prepares++
@@ -123,12 +130,18 @@ func (s *stmt) QueryContext(_ context.Context, args []driver.NamedValue) (driver
 		}
 	case lockGate, gate:
 		if s.q == lockGate {
-			if f.fail != "session" && args[2].Value != int64(f.locks) {
+			if !strings.HasPrefix(f.fail, "session") && args[2].Value != int64(f.locks) {
 				f.t.Error("lock order", args)
 			}
 			f.locks++
 		}
-		r.data = []driver.Value{int64(7), f.fail == "deleted", int64(3)}
+		r.data = []driver.Value{int64(7), strings.HasPrefix(f.fail, "deleted"), int64(3)}
+		if f.fail == "overflow" {
+			r.data[0] = int64(math.MaxInt64)
+		}
+		if f.fail == "session-missing" {
+			r.done = true
+		}
 		if f.fail == "missing" && f.locks == 8 {
 			r.done = true
 		}
@@ -136,14 +149,24 @@ func (s *stmt) QueryContext(_ context.Context, args []driver.NamedValue) (driver
 			r.data[0] = int64(8)
 		}
 	case change:
-		r.data = []driver.Value{int64(6), false, int64(3)}
-		r.done = f.fail != "prior"
+		r.data = []driver.Value{int64(6), false, int64(3), false}
+		r.done = !strings.HasPrefix(f.fail, "prior")
+		if f.fail == "prior-newer" {
+			r.data[0] = int64(9)
+		}
+		if f.fail == "deleted-replay" {
+			r.done = false
+			r.data = []driver.Value{int64(7), true, int64(3), false}
+		}
 	case mapping, pinned:
 		r.data = []driver.Value{int64(9)}
 		if f.fail == "remap" && s.q == pinned {
 			r.data[0] = int64(10)
 		}
-		if f.fail == "unmapped" {
+		if f.fail == "session-zero" {
+			r.data[0] = int64(0)
+		}
+		if f.fail == "unmapped" || f.fail == "no-pin" && s.q == pinned {
 			r.done = true
 		}
 	default:
@@ -157,6 +180,12 @@ func (f *fake) Authorize(_ context.Context, _ *pb.SessionStart, u int64, epoch u
 		f.t.Error("wrong identity")
 	}
 	f.checks++
+	if f.fail == "session-denied" {
+		return gateway.ErrDenied
+	}
+	if f.fail == "session-fault" {
+		return io.EOF
+	}
 	return nil
 }
 
@@ -168,10 +197,10 @@ func fixture(t *testing.T, fail string) (*Store, *fake) {
 }
 
 func TestEpoch(t *testing.T) {
-	for _, name := range []string{"ok", "isolation", "deleted", "skew", "missing", "prior", "partial", "lost", "delete", "generation"} {
+	for _, name := range []string{"ok", "isolation", "deleted", "skew", "missing", "prior", "prior-newer", "prior-conflict", "overflow", "deleted-replay", "deleted-again", "partial", "lost", "delete", "generation"} {
 		t.Run(name, func(t *testing.T) {
 			s, f := fixture(t, name)
-			b := &pb.CoordinateAuthEpochRequest{TenantId: "t", FsId: "ws", FsGeneration: 3, ChangeId: "chg", BumpMetaEpoch: true, MarkFsDeleted: name == "delete"}
+			b := &pb.CoordinateAuthEpochRequest{TenantId: "t", FsId: "ws", FsGeneration: 3, ChangeId: "chg", BumpMetaEpoch: true, MarkFsDeleted: name == "delete" || name == "prior-conflict" || name == "deleted-again"}
 			if name == "generation" {
 				b.FsGeneration++
 			}
@@ -179,6 +208,14 @@ func TestEpoch(t *testing.T) {
 			switch name {
 			case "ok", "delete":
 				if e != nil || out.GetMetaAuthEpoch() != 8 || out.GetFsDeleted() != b.MarkFsDeleted || f.commits != 1 || f.records != 1 {
+					t.Fatal(out, e, f)
+				}
+			case "deleted", "deleted-again":
+				if e != nil || !out.GetFsDeleted() || out.GetMetaAuthEpoch() != 8 || f.records != 1 || f.updates != 16 {
+					t.Fatal(out, e, f)
+				}
+			case "deleted-replay":
+				if e != nil || !out.GetFsDeleted() || out.GetMetaAuthEpoch() != 7 || f.updates != 0 {
 					t.Fatal(out, e, f)
 				}
 			case "prior":
@@ -203,10 +240,10 @@ func TestAdmission(t *testing.T) {
 	ctx := t.Context()
 	req := &pb.SessionStart{SessionId: strings.Repeat("a", 64), OpId: "o", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 3}, Principal: &pb.VerifiedPrincipal{SubjectType: "credential_lineage", SubjectId: "iam:x"}, Limits: &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli()}}
 	epoch, e := a.Admit(ctx, req)
-	if e != nil || epoch != 7 {
+	if e != nil || epoch != 7 || f.locks != 1 {
 		t.Fatal(epoch, e)
 	}
-	if e := a.Check(ctx, req, epoch); e != nil {
+	if e := a.Check(ctx, req, epoch); e != nil || f.locks != 0 {
 		t.Fatal(e)
 	}
 	if _, e := a.Admit(ctx, req); !errors.Is(e, gateway.ErrDenied) {
@@ -215,7 +252,7 @@ func TestAdmission(t *testing.T) {
 	if e := a.Check(ctx, req, 6); !errors.Is(e, gateway.ErrDenied) {
 		t.Fatal(e)
 	}
-	for _, f.fail = range []string{"deleted", "unmapped", "remap"} {
+	for _, f.fail = range []string{"deleted", "unmapped", "remap", "no-pin"} {
 		if e := a.Check(ctx, req, epoch); !errors.Is(e, gateway.ErrDenied) {
 			t.Fatal(e)
 		}
@@ -283,5 +320,142 @@ func TestOpenSettings(t *testing.T) {
 	}
 	if _, e := s.WithPolicy(nil); e == nil {
 		t.Fatal("nil policy")
+	}
+}
+
+func TestAuditShape(t *testing.T) {
+	for _, q := range []string{gate, lockGate, mapping, pinned, claim, advance, record, change, isolation} {
+		if audit(q) != nil {
+			t.Error(q)
+		}
+	}
+	for _, q := range []string{
+		strings.Replace(gate, "auth_epoch", "?", 1),
+		strings.Replace(gate, "auth_epoch", "(SELECT user_id FROM ags_subjects)", 1),
+		strings.Replace(gate, "perm_gates", "(SELECT * FROM perm_gates) AS x", 1),
+		strings.Replace(gate, "perm_gates", "perm_gates JOIN ags_sessions ON 1=1", 1),
+		strings.Replace(gate, "tenant_id", "x.tenant_id", 1),
+		"WITH x AS (SELECT * FROM ags_sessions) " + gate,
+		gate + " HAVING EXISTS (SELECT 1 FROM ags_sessions)",
+		gate + " OR TRUE", gate + " UNION " + gate, gate + "; " + gate,
+		strings.Replace(advance, "perm_gates", "perm_gates,ags_sessions", 1),
+		strings.Replace(advance, "auth_epoch", "TENANT_ID", 1),
+		strings.Replace(claim, "user_id", "FS_ID", 1),
+	} {
+		if !errors.Is(audit(q), errScope) {
+			t.Error(q)
+		}
+	}
+}
+
+func TestDriverTransactionBoundaries(t *testing.T) {
+	for _, commit := range []bool{false, true} {
+		f := &fake{t: t, fail: "lost"}
+		c := &connection{raw: f}
+		ctx := context.WithValue(t.Context(), scopeKey{}, scope{"t", "ws"})
+		tx, e := c.BeginTx(ctx, driver.TxOptions{Isolation: driver.IsolationLevel(sql.LevelReadCommitted)})
+		if e != nil {
+			t.Fatal(e)
+		}
+		read, e := c.PrepareContext(ctx, gate)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer read.Close()
+		write, e := c.PrepareContext(ctx, advance)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer write.Close()
+		args := []driver.NamedValue{{Value: "t"}, {Value: "ws"}, {Value: int64(0)}}
+		updates := append([]driver.NamedValue{{Value: int64(8)}, {Value: false}}, args...)
+		if _, e = read.(*statement).ExecContext(ctx, args); !errors.Is(e, errScope) {
+			t.Fatal(e)
+		}
+		if _, e = write.(*statement).QueryContext(ctx, updates); !errors.Is(e, errScope) {
+			t.Fatal(e)
+		}
+		if commit {
+			e = tx.Commit()
+		} else {
+			e = tx.Rollback()
+		}
+		if !errors.Is(e, io.EOF) || c.IsValid() || c.ResetSession(ctx) != driver.ErrBadConn {
+			t.Fatal(e)
+		}
+		if _, e = read.(*statement).QueryContext(ctx, args); !errors.Is(e, errScope) {
+			t.Fatal(e)
+		}
+		if _, e = write.(*statement).ExecContext(ctx, updates); !errors.Is(e, errScope) {
+			t.Fatal(e)
+		}
+		if f.queries+f.execs != 0 {
+			t.Fatal("reached raw driver")
+		}
+	}
+}
+
+func TestInvalidEpochChange(t *testing.T) {
+	s, f := fixture(t, "")
+	for _, b := range []*pb.CoordinateAuthEpochRequest{nil, {}, {TenantId: "t", FsId: "ws", FsGeneration: 3, BumpMetaEpoch: true}, {TenantId: "t", FsId: "ws", FsGeneration: 3, BumpMetaEpoch: true, ChangeId: strings.Repeat("a", 256)}, {TenantId: "t", FsId: "ws", FsGeneration: 3, BumpMetaEpoch: true, BumpDataEpoch: true, ChangeId: "id"}} {
+		if out, e := s.Bump(t.Context(), b); e == nil || out != nil || f.prepares != 0 {
+			t.Fatal(out, e)
+		}
+	}
+}
+
+func TestAdmissionFailures(t *testing.T) {
+	for _, name := range []string{"tenant", "fs", "subject", "op", "empty", "expired", "future", "hex", "short", "generation", "missing", "zero", "denied", "fault"} {
+		t.Run(name, func(t *testing.T) {
+			s, f := fixture(t, "session-"+name)
+			a, e := s.WithPolicy(f)
+			if e != nil {
+				t.Fatal(e)
+			}
+			req := &pb.SessionStart{SessionId: strings.Repeat("a", 64), OpId: "op", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 3}, Principal: &pb.VerifiedPrincipal{SubjectType: "credential_lineage", SubjectId: "iam:x"}, Limits: &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli()}}
+			if e = a.Check(t.Context(), req, 0); !errors.Is(e, gateway.ErrDenied) || f.prepares != 0 {
+				t.Fatal(e)
+			}
+			long := strings.Repeat("a", 256)
+			want := gateway.ErrDenied
+			switch name {
+			case "tenant":
+				req.Scope.TenantId = long
+			case "fs":
+				req.Scope.FsId = long
+			case "subject":
+				req.Principal.SubjectId = "iam:" + strings.Repeat(long, 8)
+			case "op":
+				req.OpId = long
+			case "empty":
+				req.OpId = ""
+			case "expired":
+				req.Limits.DeadlineUnixMs = 1
+			case "future":
+				req.Limits.DeadlineUnixMs = math.MaxInt64
+			case "hex":
+				req.SessionId = strings.Repeat("g", 64)
+			case "short":
+				req.SessionId = "aa"
+			case "generation":
+				req.Scope.FsGeneration++
+			case "missing":
+				want = sql.ErrNoRows
+			case "zero":
+				want = errState
+			case "fault":
+				want = io.EOF
+			}
+			if epoch, e := a.Admit(t.Context(), req); epoch != 0 || !errors.Is(e, want) {
+				t.Fatal(epoch, e)
+			}
+			if name == "denied" || name == "fault" {
+				if e := a.Check(t.Context(), req, 7); !errors.Is(e, want) || f.checks != 2 {
+					t.Fatal(e, f)
+				}
+			} else if f.claims != 0 || f.checks != 0 {
+				t.Fatal(f)
+			}
+		})
 	}
 }

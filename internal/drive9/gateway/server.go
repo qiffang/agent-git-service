@@ -61,7 +61,7 @@ func New(token string, a Authority, h Handler) (*Server, error) {
 func clean(id string) bool { return id != "" && !strings.ContainsAny(id, "|\x00\r\n") }
 
 func (s *Server) CoordinateAuthEpoch(ctx context.Context, b *pb.CoordinateAuthEpochRequest) (*pb.CoordinateAuthEpochResponse, error) {
-	if b == nil || !clean(b.ChangeId) || !clean(b.TenantId) || !clean(b.FsId) || b.FsGeneration < 1 || !b.BumpMetaEpoch || b.BumpDataEpoch || !s.authenticated(ctx, fmt.Sprintf("epoch|%s|%s|%s|%d", b.ChangeId, b.TenantId, b.FsId, b.FsGeneration)) {
+	if b == nil || len(b.TenantId) > 255 || len(b.FsId) > 255 || len(b.ChangeId) > 255 || !clean(b.ChangeId) || !clean(b.TenantId) || !clean(b.FsId) || b.FsGeneration < 1 || !b.BumpMetaEpoch || b.BumpDataEpoch || !s.authenticated(ctx, fmt.Sprintf("epoch|%s|%s|%s|%d", b.ChangeId, b.TenantId, b.FsId, b.FsGeneration)) {
 		return nil, status.Error(codes.PermissionDenied, "epoch request rejected")
 	}
 	out, e := s.authority.Bump(ctx, b)
@@ -122,6 +122,7 @@ func (s *Server) Handle(w pb.AGSGateway_HandleServer) error {
 	}
 	if cap := time.Now().Add(15 * time.Minute); deadline.After(cap) {
 		deadline = cap
+		start.Limits.DeadlineUnixMs = cap.UnixMilli()
 	}
 	ctx, cancel := context.WithDeadline(ctx0, deadline)
 	defer cancel()

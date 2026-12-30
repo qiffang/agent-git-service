@@ -291,3 +291,16 @@ func TestAuthorityFailures(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestSessionExpiryCap(t *testing.T) {
+	s, w, a, start := setup(t, func(context.Context, *Operation) error { panic("entered") })
+	s.authority = failingAuth{auth: a, admit: ErrDenied}
+	start.Limits.DeadlineUnixMs = time.Now().Add(time.Hour).UnixMilli()
+	before := time.Now().Add(15 * time.Minute).UnixMilli()
+	if e := s.Handle(w); e != nil || len(w.out) != 1 || (<-w.out).GetRejected().GetHttpStatus() != 403 {
+		t.Fatal(e)
+	}
+	if expiry := start.Limits.DeadlineUnixMs; expiry < before || expiry > time.Now().Add(15*time.Minute).UnixMilli() {
+		t.Fatal(expiry)
+	}
+}
