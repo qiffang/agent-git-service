@@ -207,7 +207,7 @@ func TestNativeReservation(t *testing.T) {
 			tmp += page
 			memory += page + (1 << 20) + (2 << 20) + 8192 + 1
 		}
-		slot := native.Resources{TmpBytes: tmp, MemoryBytes: memory}
+		slot := native.Resources{TmpBytes: tmp, MemoryBytes: memory, FileDescriptors: 10}
 		if !limits.fits(slot, push) {
 			t.Fatal("exact budget", push)
 		}
@@ -221,7 +221,14 @@ func TestNativeReservation(t *testing.T) {
 			t.Fatal("memory overcommit", push)
 		}
 	}
-	slot := native.Resources{TmpBytes: ^uint64(0), MemoryBytes: ^uint64(0)}
+	slot := native.Resources{TmpBytes: ^uint64(0), MemoryBytes: ^uint64(0), FileDescriptors: 128}
+	for _, n := range []uint64{0, 9, ^uint64(0)} {
+		bad := slot
+		bad.FileDescriptors = n
+		if limits.fits(bad, true) || limits.fits(bad, false) {
+			t.Fatal("invalid FD ceiling", n)
+		}
+	}
 	for _, invalid := range []ReadLimits{{TmpBytes: 1}, {BodyBytes: 1}, {TmpBytes: 1, BodyBytes: -1}, {TmpBytes: ^uint64(0), BodyBytes: 1}, {TmpBytes: 1, BodyBytes: 1<<63 - 1}} {
 		if invalid.fits(slot, true) || invalid.fits(slot, false) {
 			t.Fatal(invalid)

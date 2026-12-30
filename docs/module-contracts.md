@@ -523,7 +523,9 @@ matching 32-byte response followed by EOF. Both pipes close on failure or
 cancellation. The parent must independently track the file channel and child.
 
 Linux ags-init and ags-fuse each require one canonical decimal argument
-from the launcher, the reserved descriptor count. Both helpers lower soft
+from the launcher, the reserved descriptor count. Smart HTTP checks this value before
+admission. Direct launchers check before spawning and consume their file
+arguments even when rejecting the limit. Both helpers lower soft
 and hard RLIMIT_NOFILE to at most that value before processing configuration
 or signaling readiness. The writable protocol uses FD 9, so values below
 10 are invalid. The unbounded sentinel is invalid. A stricter current

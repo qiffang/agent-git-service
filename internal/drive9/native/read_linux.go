@@ -8,6 +8,7 @@ import (
 	"syscall"
 
 	"github.com/ngaut/agent-git-service/internal/drive9/adapter"
+	"github.com/ngaut/agent-git-service/internal/drive9/fdlimit"
 	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
 	"github.com/ngaut/agent-git-service/internal/drive9/receive"
 	"golang.org/x/sys/unix"
@@ -40,6 +41,9 @@ func runHTTP(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adap
 	}
 	if out != nil {
 		defer out.Close()
+	}
+	if !fdlimit.Valid(limits.FileDescriptors) {
+		return syscall.EINVAL
 	}
 	job := httpJob{gate: gate, request: req, files: files, launch: launch, mount: mountSpec{Writable: launch.Writable, TmpBytes: limits.TmpBytes}}
 	for name, dest := range map[string]*uint64{"pid": &job.pid, "ipc": &job.ipc, "net": &job.network, "mnt": &job.mount.ParentMountNS} {

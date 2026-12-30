@@ -10,6 +10,7 @@ import (
 
 	"github.com/ngaut/agent-git-service/internal/drive9/adapter"
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/fdlimit"
 	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
 	"github.com/ngaut/agent-git-service/internal/drive9/native"
 	"github.com/ngaut/agent-git-service/internal/drive9/receive"
@@ -28,7 +29,7 @@ const pushReportBytes = (2 << 20) + 8192
 // fits checks configured payload limits before admission. The launcher
 // must separately allow for allocation overhead and process working sets.
 func (l ReadLimits) fits(slot native.Resources, push bool) bool {
-	if l.BodyBytes <= 0 || l.BodyBytes >= int64(math.MaxInt) || l.TmpBytes == 0 || l.TmpBytes > math.MaxInt64 {
+	if !fdlimit.Valid(slot.FileDescriptors) || l.BodyBytes <= 0 || l.BodyBytes >= int64(math.MaxInt) || l.TmpBytes == 0 || l.TmpBytes > math.MaxInt64 {
 		return false
 	}
 	page := uint64(os.Getpagesize())

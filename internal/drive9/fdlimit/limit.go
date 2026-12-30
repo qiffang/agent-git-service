@@ -8,14 +8,16 @@ import (
 	"syscall"
 )
 
-// Apply runs before either helper opens the operation's resources. The
-// writable init protocol inherits descriptors 0 through 9 inclusive.
+// Valid requires room for inherited descriptors 0 through 9 and a finite ceiling.
+func Valid(n uint64) bool { return n >= 10 && n != ^uint64(0) }
+
+// Apply runs before either helper opens the operation's resources.
 func Apply(args []string) error {
 	if len(args) != 1 {
 		return syscall.EINVAL
 	}
 	n, err := strconv.ParseUint(args[0], 10, 64)
-	if err != nil || n < 10 || strconv.FormatUint(n, 10) != args[0] || n == ^uint64(0) {
+	if err != nil || !Valid(n) || strconv.FormatUint(n, 10) != args[0] {
 		return syscall.EINVAL
 	}
 	var cur syscall.Rlimit
@@ -23,7 +25,7 @@ func Apply(args []string) error {
 		return err
 	}
 	n = min(n, cur.Cur, cur.Max)
-	if n < 10 {
+	if !Valid(n) {
 		return syscall.EINVAL
 	}
 	want := syscall.Rlimit{Cur: n, Max: n}
