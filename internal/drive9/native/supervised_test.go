@@ -235,3 +235,33 @@ func TestSupervisedConnectionCleanup(t *testing.T) {
 		})
 	}
 }
+
+func TestRetainedHandleKeepsSlot(t *testing.T) {
+	for _, mode := range []string{"closed", "socket", "file"} {
+		t.Run(mode, func(t *testing.T) {
+			pool := testNativePool()
+			g := &Supervised{base: new(group), create: func() (processControl, error) { return new(fakeControl), nil }}
+			conn, file, err := privatePair(&g.watch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			defer file.Close()
+			err = pool.Run(t.Context(), "t", g, func(context.Context) error {
+				if mode != "socket" {
+					if e := conn.Close(); e != nil {
+						return e
+					}
+				}
+				if mode != "file" {
+					return file.Close()
+				}
+				return nil
+			})
+			retained := mode != "closed"
+			if (err != nil) != retained || errors.Is(err, ErrResidual) != retained || (pool.active != 0) != retained {
+				t.Fatal(err, pool.active)
+			}
+		})
+	}
+}

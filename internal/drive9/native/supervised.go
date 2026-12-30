@@ -95,7 +95,7 @@ func (g *Supervised) Verify() error {
 		if g.control != nil {
 			g.verifyErr = disposeLeaf(g.control)
 		}
-		g.verifyErr = errors.Join(g.verifyErr, g.watch.verifyGone(), g.base.Verify())
+		g.verifyErr = errors.Join(g.verifyErr, g.watch.verifyGone(), g.watch.verifyHandles(), g.base.Verify())
 	})
 	return g.verifyErr
 }

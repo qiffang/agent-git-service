@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -66,6 +68,7 @@ func readMountReady(src io.Reader, expected [32]byte) (uint32, error) {
 
 // A missing directory is evidence only after a positive observation.
 type connectionWatch struct {
+	handles  []io.Closer
 	claimed  atomic.Bool
 	parent   func() error
 	closeDir func() error
@@ -141,6 +144,36 @@ func checkParentMounts(src io.Reader, root string) error {
 	}
 	if !seenRoot {
 		return syscall.EINVAL
+	}
+	return nil
+}
+
+// Track the actual Go objects, not descriptor numbers that the OS may
+// reuse for another job. Only the launcher adds entries, before it joins.
+func (w *connectionWatch) track(handles ...io.Closer) {
+	if w != nil {
+		w.handles = append(w.handles, handles...)
+	}
+}
+
+func (w *connectionWatch) verifyHandles() error {
+	for _, h := range w.handles {
+		switch f := h.(type) {
+		case *os.File:
+			if _, err := f.Stat(); !errors.Is(err, os.ErrClosed) {
+				return errors.Join(ErrResidual, err)
+			}
+		case *net.UnixConn:
+			raw, err := f.SyscallConn()
+			if err != nil {
+				return errors.Join(ErrResidual, err)
+			}
+			if err = raw.Control(func(uintptr) {}); !errors.Is(err, net.ErrClosed) {
+				return errors.Join(ErrResidual, err)
+			}
+		default:
+			return ErrResidual
+		}
 	}
 	return nil
 }

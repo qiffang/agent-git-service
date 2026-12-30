@@ -67,6 +67,7 @@ func sendRecord(w *os.File, data []byte) error {
 func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, adapterCmd func(context.Context) *exec.Cmd) (err error) {
 	for _, f := range []*os.File{device, in, out} {
 		if f != nil {
+			j.watch.track(f)
 			defer f.Close()
 		}
 	}
@@ -87,6 +88,7 @@ func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 		if e != nil {
 			return e
 		}
+		j.watch.track(r, w)
 		defer r.Close()
 		defer w.Close()
 		if i%2 == 0 {
@@ -113,7 +115,7 @@ func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 	var hook net.Conn
 	var peer *os.File
 	if j.gate != nil {
-		hook, peer, err = privatePair()
+		hook, peer, err = privatePair(j.watch)
 		if err != nil {
 			return err
 		}
@@ -177,7 +179,7 @@ func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 			return err
 		}
 	}
-	p, err = launchAdapter(run, device, j.files, j.launch, adapterCmd, j.startCmd)
+	p, err = launchAdapter(run, device, j.files, j.launch, adapterCmd, j.startCmd, j.watch)
 	if err != nil {
 		return err
 	}

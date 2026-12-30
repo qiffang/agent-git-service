@@ -32,7 +32,7 @@ func (p *AdapterProcess) Done() <-chan struct{} { return p.done }
 func (p *AdapterProcess) Wait() error           { <-p.done; return p.err }
 func (p *AdapterProcess) Stop()                 { p.cancel() }
 
-func privatePair() (net.Conn, *os.File, error) {
+func privatePair(watch *connectionWatch) (net.Conn, *os.File, error) {
 	// Darwin does not provide SOCK_CLOEXEC. Prevent a concurrent Go exec
 	// from seeing either descriptor before CloseOnExec has run.
 	syscall.ForkLock.RLock()
@@ -48,21 +48,23 @@ func privatePair() (net.Conn, *os.File, error) {
 	parent := os.NewFile(uintptr(pair[0]), "adapter-parent")
 	defer parent.Close()
 	child := os.NewFile(uintptr(pair[1]), "adapter-child")
+	watch.track(parent, child)
 	conn, e := net.FileConn(parent)
 	if e != nil {
 		child.Close()
 		return nil, nil, e
 	}
+	watch.track(conn)
 	return conn, child, nil
 }
 
 // startAdapter takes ownership of device even on failure. The device is
 // mounted by the private namespace owner, never by the gateway process.
 func startAdapter(ctx context.Context, device *os.File, ep *filepipe.Endpoint, l adapter.Launch, command func(context.Context) *exec.Cmd) (*AdapterProcess, error) {
-	return launchAdapter(ctx, device, ep, l, command, (*exec.Cmd).Start)
+	return launchAdapter(ctx, device, ep, l, command, (*exec.Cmd).Start, nil)
 }
 
-func launchAdapter(ctx context.Context, device *os.File, ep *filepipe.Endpoint, l adapter.Launch, command func(context.Context) *exec.Cmd, start func(*exec.Cmd) error) (*AdapterProcess, error) {
+func launchAdapter(ctx context.Context, device *os.File, ep *filepipe.Endpoint, l adapter.Launch, command func(context.Context) *exec.Cmd, start func(*exec.Cmd) error, watch *connectionWatch) (*AdapterProcess, error) {
 	if device == nil {
 		return nil, syscall.EBADF
 	}
@@ -77,7 +79,7 @@ func launchAdapter(ctx context.Context, device *os.File, ep *filepipe.Endpoint, 
 		return nil, err
 	}
 
-	conn, child, e := privatePair()
+	conn, child, e := privatePair(watch)
 	if e != nil {
 		return nil, e
 	}
@@ -92,12 +94,14 @@ func launchAdapter(ctx context.Context, device *os.File, ep *filepipe.Endpoint, 
 	if e != nil {
 		return nil, e
 	}
+	watch.track(config, w)
 	defer config.Close()
 	defer w.Close()
 	ready, ack, e := os.Pipe()
 	if e != nil {
 		return nil, e
 	}
+	watch.track(ready, ack)
 	defer ready.Close()
 	defer ack.Close()
 	run, cancel := context.WithCancel(ctx)

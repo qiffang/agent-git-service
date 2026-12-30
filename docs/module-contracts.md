@@ -715,8 +715,16 @@ image must supply /usr/local/lib/ags-root as a directory in its filesystem.
 A mount at or below that directory in the parent blocks execution. A final
 read failure or remaining mount prevents slot release. The check reads
 the mount table without accessing an unserved FUSE path. This covers
-the parent runtime tree only. The base group must still verify other
-mounts and open resources.
+the parent runtime tree only.
+
+After the HTTP job joins, Verify also checks the supervisor's Go handles
+for the device, child stdio, init and adapter pipes, and both private
+socket pairs (including the original files used by net.FileConn).
+An open handle or an inconclusive check retains the slot. These checks
+use the original objects so reuse of a descriptor number by another job
+does not affect the result. They do not detect untracked duplicates or
+replace kernel connection and process checks. The base group must still
+verify other mounts and open resources.
 
 The image always runs TestPrivateHTTP/direct. Without AGS_TEST_CGROUP_PARENT,
 TestPrivateHTTP/supervised and TestProcessLeaf explicitly skip. A passing

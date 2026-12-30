@@ -151,6 +151,18 @@ func TestReadSupervisor(t *testing.T) {
 				}
 				return exec.CommandContext(run, exe, "-test.run=^TestAdapterChild$", "--", "--adapter-test", m)
 			})
+			if e := watch.verifyHandles(); e != nil {
+				t.Fatal("retained handle", e)
+			}
+			if err == nil {
+				want := 20
+				if job.gate != nil {
+					want += 3
+				}
+				if len(watch.handles) != want {
+					t.Fatal("tracked handles", len(watch.handles), want)
+				}
+			}
 			if err == nil && (!watch.pending || watch.id != 42) {
 				t.Fatal("missing connection observation")
 			}
