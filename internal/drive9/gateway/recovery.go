@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-
 	"fmt"
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
@@ -26,14 +25,12 @@ func (s *Server) Recover(ctx context.Context, source RecoverySource, client pb.D
 		return nil, receive.ErrUnknown
 	}
 	req, i, e := source.PendingPublication(ctx)
-	if e != nil || req == nil || !clean(req.TenantId) || !clean(req.FsId) || !clean(req.OpId) || req.FsGeneration < 1 || len(i.Updates) == 0 || len(i.Updates) > 4096 {
+	if e != nil || len(i.Updates) == 0 || len(i.Updates) > 4096 {
 		return nil, receive.ErrUnknown
 	}
-	binding := fmt.Sprintf("result|%s|%s|%s|%d", req.OpId, req.TenantId, req.FsId, req.FsGeneration)
-	ctx = metadata.NewOutgoingContext(ctx, nil)
-	result, e := client.QueryOperationResult(ctx, req, grpc.PerRPCCredentials(s.credentials(binding)))
-	if e != nil || ctx.Err() != nil || result == nil || result.ErrorCode != "" {
-		return nil, receive.ErrUnknown
+	result, e := s.queryResult(ctx, req, client)
+	if e != nil {
+		return nil, e
 	}
 	switch result.Outcome {
 	case pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED:
@@ -44,4 +41,47 @@ func (s *Server) Recover(ctx context.Context, source RecoverySource, client pb.D
 		}
 	}
 	return nil, receive.ErrUnknown
+}
+
+// CreationSource reauthorizes and loads the original operation ID from
+// the durable reservation, never from the retrying HTTP request.
+type CreationSource interface {
+	PendingCreation(context.Context) (*pb.QueryOperationResultRequest, error)
+}
+
+// RecoverCreation only resolves the data-plane outcome. The caller must
+// condition the metadata transition on the same pending operation and K.
+// A confirmed abort permits a new attempt with the same repository ID.
+func (s *Server) RecoverCreation(ctx context.Context, source CreationSource, client pb.Drive9GitBackendClient) (pb.OperationOutcome, error) {
+	const unknown = pb.OperationOutcome_OPERATION_OUTCOME_UNKNOWN
+	if source == nil || client == nil || ctx.Err() != nil {
+		return unknown, receive.ErrUnknown
+	}
+	req, e := source.PendingCreation(ctx)
+	if e != nil {
+		return unknown, receive.ErrUnknown
+	}
+	result, e := s.queryResult(ctx, req, client)
+	if e != nil || len(result.RefStatuses) != 0 {
+		return unknown, receive.ErrUnknown
+	}
+	switch result.Outcome {
+	case pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED, pb.OperationOutcome_OPERATION_OUTCOME_ABORTED:
+		return result.Outcome, nil
+	default:
+		return unknown, receive.ErrUnknown
+	}
+}
+
+func (s *Server) queryResult(ctx context.Context, req *pb.QueryOperationResultRequest, client pb.Drive9GitBackendClient) (*pb.QueryOperationResultResponse, error) {
+	if ctx.Err() != nil || req == nil || !clean(req.TenantId) || !clean(req.FsId) || !clean(req.OpId) || req.FsGeneration < 1 {
+		return nil, receive.ErrUnknown
+	}
+	binding := fmt.Sprintf("result|%s|%s|%s|%d", req.OpId, req.TenantId, req.FsId, req.FsGeneration)
+	ctx = metadata.NewOutgoingContext(ctx, nil)
+	result, e := client.QueryOperationResult(ctx, req, grpc.PerRPCCredentials(s.credentials(binding)))
+	if e != nil || ctx.Err() != nil || result == nil || result.ErrorCode != "" {
+		return nil, receive.ErrUnknown
+	}
+	return result, nil
 }

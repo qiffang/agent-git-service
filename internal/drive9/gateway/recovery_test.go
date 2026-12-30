@@ -84,3 +84,62 @@ func TestRecovery(t *testing.T) {
 		})
 	}
 }
+
+type creationFixture struct {
+	*recoveryFixture
+	req *pb.QueryOperationResultRequest
+}
+
+func (f creationFixture) PendingCreation(context.Context) (*pb.QueryOperationResultRequest, error) {
+	return f.req, f.denied
+}
+
+func TestRecoverCreation(t *testing.T) {
+	const (
+		committed = pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED
+		aborted   = pb.OperationOutcome_OPERATION_OUTCOME_ABORTED
+		unknown   = pb.OperationOutcome_OPERATION_OUTCOME_UNKNOWN
+	)
+	for _, tc := range []string{"commit", "abort", "denied", "cancel", "bad scope", "unavailable", "nil", "error code", "ref statuses", "unknown", "unspecified"} {
+		t.Run(tc, func(t *testing.T) {
+			s, _, _, _ := setup(t, func(context.Context, *Operation) error { return nil })
+			f := &recoveryFixture{t: t, out: &pb.QueryOperationResultResponse{Outcome: committed}}
+			q, _, _ := f.PendingPublication(t.Context())
+			ctx, cancel := context.WithCancel(metadata.AppendToOutgoingContext(t.Context(), "untrusted", "x"))
+			defer cancel()
+			want, calls := unknown, 1
+			switch tc {
+			case "commit":
+				want = committed
+			case "abort":
+				f.out.Outcome = aborted
+				want = aborted
+			case "denied":
+				f.denied = ErrDenied
+				calls = 0
+			case "cancel":
+				cancel()
+				calls = 0
+			case "bad scope":
+				q.FsGeneration = 0
+				calls = 0
+			case "unavailable":
+				f.err = io.EOF
+			case "nil":
+				f.out = nil
+			case "error code":
+				f.out.ErrorCode = "error"
+			case "ref statuses":
+				f.out.RefStatuses = []*pb.RefPublishStatus{{RefName: "main"}}
+			case "unknown":
+				f.out.Outcome = unknown
+			case "unspecified":
+				f.out.Outcome = 0
+			}
+			got, e := s.RecoverCreation(ctx, creationFixture{f, q}, f)
+			if got != want || f.calls != calls || (want == unknown && !errors.Is(e, receive.ErrUnknown)) || (want != unknown && e != nil) {
+				t.Fatal(got, e, f.calls)
+			}
+		})
+	}
+}

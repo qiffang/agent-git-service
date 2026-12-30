@@ -387,3 +387,9 @@ ForwardCGI accepts up to 8192 bytes of CGI headers, rebuilds a successful
 Git response and streams the body. On failure abort the transport. Only
 the caller can send final EOF after checking process exit and the receive
 gate result. These helpers do not launch a process or create a mount.
+
+RecoverCreation uses the original authorized pending creation operation
+and the configured regional backend. Only a confirmed commit without ref
+statuses permits marking the same reservation ready. On confirmed abort,
+retain the ID for a new authorized attempt. Keep the reservation pending
+on any ambiguity. This lookup never mutates metadata or retries BindRepo.
