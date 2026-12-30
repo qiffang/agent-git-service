@@ -408,3 +408,44 @@ func TestBindID(t *testing.T) {
 		t.Fatal("byte order")
 	}
 }
+
+type rejectResolution struct{ t *testing.T }
+
+func (p rejectResolution) ResolveRepository(context.Context, *pb.SessionStart, uint64, pb.RepoSlot) (*pb.BindRepoRequest, error) {
+	p.t.Error("resolved unverified push")
+	return nil, ErrProtocol
+}
+
+func TestOrdinaryRepositoryRejectsReceivePack(t *testing.T) {
+	for _, tc := range []string{"without intent", "with intent", "other route with intent"} {
+		t.Run(tc, func(t *testing.T) {
+			s, w, _, st := setup(t, func(ctx context.Context, op *Operation) error {
+				repo, err := op.Repository(ctx, rejectResolution{t}, pb.RepoSlot_REPO_SLOT_PRIMARY)
+				if repo != nil || !errors.Is(err, ErrProtocol) {
+					t.Error(repo, err)
+				}
+				return err
+			})
+			if tc != "without intent" {
+				st.PushIntent = &pb.FrozenPushIntent{Refs: []*pb.ExpectedRefIntent{{RefName: "refs/heads/main"}}}
+			}
+			if tc != "other route with intent" {
+				st.HttpRequest.Path = "/space/repo.git/git-receive-pack"
+			}
+			if e := s.Handle(w); e == nil {
+				t.Fatal("accepted push")
+			}
+			started := false
+			for len(w.out) > 0 {
+				f := <-w.out
+				started = started || f.GetStarted() != nil
+				if f.GetBindRepo() != nil {
+					t.Fatal("sent bind")
+				}
+			}
+			if !started {
+				t.Fatal("did not reach handler")
+			}
+		})
+	}
+}

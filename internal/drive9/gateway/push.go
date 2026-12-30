@@ -42,7 +42,7 @@ func (op *Operation) Push(ctx context.Context, policy RepositoryPolicy) (*PushSe
 	if !matches(i, expected) {
 		return nil, ErrProtocol
 	}
-	r, _, e := op.bind(ctx, policy, pb.RepoSlot_REPO_SLOT_PRIMARY)
+	r, _, e := op.bindResolved(ctx, policy, pb.RepoSlot_REPO_SLOT_PRIMARY)
 	if e != nil {
 		return nil, e
 	}

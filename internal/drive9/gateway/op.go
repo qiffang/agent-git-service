@@ -57,6 +57,16 @@ func bindID(parent string, req *pb.BindRepoRequest) error {
 }
 
 func (op *Operation) bind(ctx context.Context, policy RepositoryPolicy, slot pb.RepoSlot) (*repository, string, error) {
+	// A push must go through Push, which consumes and verifies the body
+	// before it asks the policy to resolve the target.
+	h := op.start.GetHttpRequest()
+	if op.start.GetPushIntent() != nil || h.GetMethod() == "POST" && strings.HasSuffix(h.GetPath(), "/git-receive-pack") {
+		return nil, "", ErrProtocol
+	}
+	return op.bindResolved(ctx, policy, slot)
+}
+
+func (op *Operation) bindResolved(ctx context.Context, policy RepositoryPolicy, slot pb.RepoSlot) (*repository, string, error) {
 	if policy == nil {
 		return nil, "", ErrProtocol
 	}
