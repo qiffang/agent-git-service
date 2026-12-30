@@ -106,3 +106,28 @@ func TestBlockedCleanup(t *testing.T) {
 		t.Fatal("lost cleanup")
 	}
 }
+
+func TestCapacityErrorAfterAdmission(t *testing.T) {
+	for _, cause := range []error{ErrTenantBusy, ErrUnavailable} {
+		for _, stage := range []string{"start", "operation", "cleanup"} {
+			g := new(group)
+			if stage == "start" {
+				g.startErr = cause
+			}
+			if stage == "cleanup" {
+				g.verifyErr = cause
+			}
+			called := false
+			err := NewPool().Run(t.Context(), "t", g, func(context.Context) error {
+				called = true
+				if stage == "operation" {
+					return cause
+				}
+				return nil
+			})
+			if err == cause || !errors.Is(err, cause) || errors.Is(err, ErrResidual) != (stage == "cleanup") || called != (stage != "start") {
+				t.Fatal(stage, err, called)
+			}
+		}
+	}
+}
