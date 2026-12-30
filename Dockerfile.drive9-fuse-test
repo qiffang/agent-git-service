@@ -1,0 +1,31 @@
+# Disposable Linux integration fixture only. No AGS listener or credentials.
+FROM golang:1.25-alpine AS build
+WORKDIR /src
+ENV CGO_ENABLED=0
+COPY go.mod go.sum ./
+RUN go mod download
+COPY internal/ internal/
+COPY cmd/ags-fuse/ cmd/ags-fuse/
+RUN go build -trimpath -o /out/ags-fuse ./cmd/ags-fuse && \
+    go test -trimpath -tags drive9_fuse -c -o /out/native.test ./internal/drive9/native
+
+FROM alpine:3.21 AS runtime
+RUN apk add --no-cache git
+# Only the immutable Git executable and its shared libraries enter the jail.
+RUN set -eu; \
+    mkdir -p /runtime/usr/bin /runtime/tmp /runtime/repo.git; \
+    cp /usr/bin/git /runtime/usr/bin/git; \
+    ldd /usr/bin/git > /libraries; \
+    awk '{ for (i=1;i<=NF;i++) if ($i ~ /^\//) print $i }' /libraries > /paths; \
+    while read -r lib; do \
+        mkdir -p "/runtime$(dirname "$lib")"; \
+        cp -L "$lib" "/runtime$lib"; \
+    done < /paths; \
+    chroot /runtime /usr/bin/git --version
+
+FROM alpine:3.21
+COPY --from=runtime /runtime/ /usr/local/lib/ags-root/
+COPY --from=build /out/ags-fuse /usr/local/bin/ags-fuse
+COPY --from=build /out/native.test /usr/local/bin/native.test
+RUN /usr/local/bin/native.test -test.run '^(TestStageMounts|TestRejectMountBeforePropagation|TestRuntimeRejectsRootIdentity)$'
+ENTRYPOINT ["/usr/local/bin/native.test", "-test.v", "-test.run", "^TestPrivateKernelMount$", "-test.timeout=60s"]

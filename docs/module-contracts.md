@@ -551,3 +551,13 @@ IDs and verifies that effective, permitted and inheritable capabilities
 are empty. Failures are terminal. The kernel fixture also checks that
 /proc, /dev/fuse and the old runtime path are absent inside the image
 and that the private temporary directory remains writable.
+
+Dockerfile.drive9-fuse-test packages this fixture independently of the
+production image. Build from the repository root on Linux with
+`docker build -f Dockerfile.drive9-fuse-test -t ags-fuse-test .`.
+The build checks Git inside the minimal runtime and runs the mount argument
+and identity rejection tests. Executing the image still requires a
+disposable Linux runner provisioned for private namespaces, mount,
+pivot_root, credential changes, and /dev/fuse. Keep the image offline
+during the test and provide no host directories or service credentials.
+Image construction alone does not exercise the kernel fixture.
