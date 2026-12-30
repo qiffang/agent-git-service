@@ -53,7 +53,7 @@ func run(s *Server, w *wire) <-chan error {
 }
 
 func TestSequencing(t *testing.T) {
-	for _, tc := range []string{"ok", "slot", "seq", "mut", "short"} {
+	for _, tc := range []string{"ok", "slot", "seq", "mut", "short", "bad append"} {
 		t.Run(tc, func(t *testing.T) {
 			s, w, _, start := setup(t, func(ctx context.Context, op *Operation) error {
 				if _, _, e := op.bind(ctx, policy{"other"}, 1); e == nil {
@@ -72,7 +72,7 @@ func TestSequencing(t *testing.T) {
 				}
 				requests := []*pb.FsRequest{
 					{Op: &pb.FsRequest_Open{Open: &pb.FsOpenOp{Flags: pb.OpenFlags_OPEN_WRONLY}}},
-					{Op: &pb.FsRequest_WriteAt{WriteAt: &pb.FsWriteAtOp{HandleId: 1, Data: []byte("x")}}},
+					{Op: &pb.FsRequest_WriteAt{WriteAt: &pb.FsWriteAtOp{HandleId: 1, Data: []byte("x"), Append: tc == "bad append"}}},
 					{Op: &pb.FsRequest_Fsync{Fsync: &pb.FsFsyncOp{HandleId: 1}}},
 					{Op: &pb.FsRequest_Close{Close: &pb.FsCloseOp{HandleId: 1}}},
 				}
@@ -86,9 +86,9 @@ func TestSequencing(t *testing.T) {
 						}
 					}
 				}
-				if tc == "short" {
+				if tc == "short" || tc == "bad append" {
 					if r.failed == nil {
-						t.Error("lost short write")
+						t.Error("lost write error")
 					}
 					return ErrProtocol
 				}
@@ -121,6 +121,8 @@ func TestSequencing(t *testing.T) {
 						r.ReqSeq++
 					case "mut":
 						r.MutSeq++
+					case "bad append":
+						r.PinnedOffset = -1
 					case "short":
 						r.BytesWritten = 0
 					}
@@ -453,5 +455,18 @@ func TestOrdinaryRepositoryRejectsReceivePack(t *testing.T) {
 				t.Fatal("did not reach handler")
 			}
 		})
+	}
+}
+
+func TestRangeFrameLimit(t *testing.T) {
+	r := &repository{m: &mux{frame: 3}}
+	if _, err := r.Call(t.Context(), &pb.FsRequest{Op: &pb.FsRequest_ReadAt{ReadAt: &pb.FsReadAtOp{Length: 4}}}); err != ErrProtocol || r.failed != nil {
+		t.Fatal(err, r.failed)
+	}
+	if _, err := r.Call(t.Context(), &pb.FsRequest{Op: &pb.FsRequest_WriteAt{WriteAt: &pb.FsWriteAtOp{Data: []byte("long")}}}); err != ErrProtocol || r.failed != ErrProtocol {
+		t.Fatal(err, r.failed)
+	}
+	if _, err := r.Call(t.Context(), &pb.FsRequest{Op: &pb.FsRequest_PublishRefs{PublishRefs: &pb.FsPublishRefsOp{}}}); err != ErrProtocol {
+		t.Fatal(err)
 	}
 }

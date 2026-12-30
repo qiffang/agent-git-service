@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 
 	"sync"
@@ -121,6 +122,13 @@ func (r *repository) Call(ctx context.Context, in *pb.FsRequest) (*pb.FsResponse
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if read := in.GetReadAt(); read != nil && int64(read.Length) > int64(r.m.frame) {
+		return nil, ErrProtocol
+	}
+	if write := in.GetWriteAt(); write != nil && len(write.Data) > r.m.frame {
+		r.failed = ErrProtocol
+		return nil, ErrProtocol
+	}
 	mut := true
 	switch in.Op.(type) {
 	case *pb.FsRequest_Stat, *pb.FsRequest_ReadDir, *pb.FsRequest_ReadLink, *pb.FsRequest_ReadAt, *pb.FsRequest_Result, *pb.FsRequest_Flush, *pb.FsRequest_Fsync:
@@ -183,7 +191,7 @@ func (r *repository) Call(ctx context.Context, in *pb.FsRequest) (*pb.FsResponse
 	if req.GetClose() != nil {
 		delete(r.dirty, req.GetClose().HandleId)
 	}
-	if op := req.GetWriteAt(); op != nil && res.BytesWritten != int64(len(op.Data)) {
+	if op := req.GetWriteAt(); op != nil && (res.BytesWritten != int64(len(op.Data)) || op.Append && (res.PinnedOffset < 0 || res.PinnedOffset > math.MaxInt64-res.BytesWritten)) {
 		r.failed = ErrProtocol
 	}
 	return res, nil
