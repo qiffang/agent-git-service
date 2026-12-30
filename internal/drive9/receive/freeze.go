@@ -6,11 +6,14 @@ import (
 	"strings"
 )
 
+// MaxPrefixBytes bounds the retained command and option prefix.
+const MaxPrefixBytes = 1 << 20
+
 // Freeze parses the commands and options of a decompressed receive-pack
 // body. Only the bounded prefix is retained; the pack is streamed unmodified.
 func Freeze(body io.Reader) (Intent, io.Reader, error) {
 	var prefix bytes.Buffer
-	r := io.TeeReader(io.LimitReader(body, 1<<20), &prefix)
+	r := io.TeeReader(io.LimitReader(body, MaxPrefixBytes), &prefix)
 	var i Intent
 	seen := map[string]bool{}
 	for {

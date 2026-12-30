@@ -188,11 +188,78 @@ func TestBusyPushBeforeBind(t *testing.T) {
 }
 
 func testNativePool() *native.Pool {
-	total := native.Resources{MemoryBytes: 8 << 30, Processes: 256, FileDescriptors: 1024, TmpBytes: 8 << 20, BytesPerSecond: 8 << 20}
-	slot := native.Resources{MemoryBytes: 1 << 30, Processes: 32, FileDescriptors: 128, TmpBytes: 1 << 20, BytesPerSecond: 1 << 20}
+	total := native.Resources{MemoryBytes: 8 << 30, Processes: 256, FileDescriptors: 1024, TmpBytes: 16 << 20, BytesPerSecond: 8 << 20}
+	slot := native.Resources{MemoryBytes: 1 << 30, Processes: 32, FileDescriptors: 128, TmpBytes: 2 << 20, BytesPerSecond: 1 << 20}
 	p, err := native.NewPool(total, slot)
 	if err != nil {
 		panic(err)
 	}
 	return p
+}
+
+func TestNativeReservation(t *testing.T) {
+	page := uint64(os.Getpagesize())
+	limits := ReadLimits{TmpBytes: page + 1, IDBytes: 4096, BodyBytes: 1024}
+	for _, push := range []bool{false, true} {
+		tmp := page * 2
+		memory := tmp + 4096 + 8192 + 1025
+		if push {
+			tmp += page
+			memory += page + (1 << 20) + (2 << 20) + 8192 + 1
+		}
+		slot := native.Resources{TmpBytes: tmp, MemoryBytes: memory}
+		if !limits.fits(slot, push) {
+			t.Fatal("exact budget", push)
+		}
+		slot.TmpBytes--
+		if limits.fits(slot, push) {
+			t.Fatal("tmpfs overcommit", push)
+		}
+		slot.TmpBytes++
+		slot.MemoryBytes--
+		if limits.fits(slot, push) {
+			t.Fatal("memory overcommit", push)
+		}
+	}
+	slot := native.Resources{TmpBytes: ^uint64(0), MemoryBytes: ^uint64(0)}
+	for _, invalid := range []ReadLimits{{TmpBytes: 1}, {BodyBytes: 1}, {TmpBytes: 1, BodyBytes: -1}, {TmpBytes: ^uint64(0), BodyBytes: 1}, {TmpBytes: 1, BodyBytes: 1<<63 - 1}} {
+		if invalid.fits(slot, true) || invalid.fits(slot, false) {
+			t.Fatal(invalid)
+		}
+	}
+}
+
+type forbiddenStart struct {
+	readGroup
+	t *testing.T
+}
+
+func (g forbiddenStart) Start(context.Context) error {
+	g.t.Error("started over-budget group")
+	return ErrProtocol
+}
+
+func TestRejectBeforeNativeStart(t *testing.T) {
+	w := &wire{ctx: t.Context(), out: make(chan *pb.AGSFrame, 8)}
+	st := discovery()
+	st.Limits = &pb.SessionLimits{MaxPushBytes: 4096}
+	op := cgiOperation(t, st, w)
+	pool := testNativePool()
+	group := forbiddenStart{t: t}
+	limits := ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: pool.Reservation().TmpBytes + 1, BodyBytes: 4096}
+	err := op.readHTTP(t.Context(), pool, group, limits, func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, uint64, *os.File, *os.File) error {
+		return nil
+	})
+	if err != ErrProtocol {
+		t.Fatal(err)
+	}
+	st.HttpRequest = &pb.HttpRequestMeta{Method: "POST", Path: "/gs1/demo.git/git-receive-pack", HasBody: true, ContentLength: 4096, Headers: map[string]*pb.HeaderValues{"Content-Type": {Values: []string{"application/x-git-receive-pack-request"}}}}
+	st.PushIntent = &pb.FrozenPushIntent{}
+	limits.TmpBytes = pool.Reservation().TmpBytes
+	err = op.pushHTTP(t.Context(), policy{"repo"}, pool, group, limits, func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, uint64, *os.File, *os.File, *receive.Gate) error {
+		return nil
+	})
+	if err != ErrProtocol || len(w.out) != 0 {
+		t.Fatal(err, len(w.out))
+	}
 }

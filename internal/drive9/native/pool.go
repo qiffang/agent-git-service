@@ -22,6 +22,7 @@ type Resources struct {
 }
 
 type Pool struct {
+	perSlot                                 Resources
 	capacity                                int
 	mu                                      sync.Mutex
 	active, waiting, residual               int
@@ -48,6 +49,7 @@ func NewPool(total, perSlot Resources) (*Pool, error) {
 		return nil, ErrUnavailable
 	}
 	return &Pool{
+		perSlot:        perSlot,
 		capacity:       int(slots),
 		queuedByTenant: make(map[string]int),
 		tenants:        make(map[string]int),
@@ -57,6 +59,10 @@ func NewPool(total, perSlot Resources) (*Pool, error) {
 		residualLimit:  30 * time.Second,
 	}, nil
 }
+
+// Reservation returns the fixed budget charged to each admitted operation.
+func (p *Pool) Reservation() Resources { return p.perSlot }
+
 func (p *Pool) signal() {
 	close(p.changed)
 	p.changed = make(chan struct{})

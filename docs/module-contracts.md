@@ -211,7 +211,13 @@ resource. Capacity is the smallest whole number of shares available across
 those budgets, capped at eight. Zero shares or capacity fail construction.
 Memory must include tmpfs, buffers and overhead. The launcher must enforce
 these limits independently and keep operation settings within the reserved
-share. Pool accounting alone does not enforce kernel or bandwidth limits.
+share. Before pool admission, Smart HTTP checks the configured tmpfs sizes
+rounded to pages (including the push socket mount) against the tmpfs and
+memory shares. The memory check also counts identity and body budgets,
+CGI headers, push prefix and report limits, and buffer overflow probes.
+This is a lower bound. It excludes runtime and allocator overhead, process
+working sets and transport buffers. Pool accounting alone does not enforce
+kernel or bandwidth limits.
 
 Run consumes one fresh group per operation. Start and the stop methods must
 synchronize on partially initialized resources. Verify must positively establish

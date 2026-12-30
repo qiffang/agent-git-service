@@ -30,7 +30,7 @@ func bufferCGI(dst *bytes.Buffer, src io.Reader, limit int64) error {
 }
 
 func (op *Operation) pushHTTP(ctx context.Context, policy RepositoryPolicy, pool *native.Pool, group native.Group, limits ReadLimits, run pushRunner) error {
-	if op == nil || op.mux == nil || op.start.GetScope() == nil || op.start.GetLimits() == nil || pool == nil || group == nil || policy == nil || run == nil || limits.TmpBytes == 0 || limits.BodyBytes <= 0 {
+	if op == nil || op.mux == nil || op.start.GetScope() == nil || op.start.GetLimits() == nil || pool == nil || group == nil || policy == nil || run == nil || !limits.fits(pool.Reservation(), true) {
 		return ErrProtocol
 	}
 	var session *PushSession
@@ -68,7 +68,7 @@ func (op *Operation) pushHTTP(ctx context.Context, policy RepositoryPolicy, pool
 		}
 		// Match cgiHeaders and Gate.Report budgets. Never stream unverified status.
 		return op.pipeCGI(active, body, delivered, func(src io.Reader) error {
-			return bufferCGI(&report, src, (2<<20)+8192)
+			return bufferCGI(&report, src, pushReportBytes)
 		}, func(c context.Context, in, out *os.File) error {
 			return run(c, req, ep, l, limits.TmpBytes, in, out, push.trusted)
 		})

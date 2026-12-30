@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"os"
 
 	"github.com/ngaut/agent-git-service/internal/drive9/adapter"
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
 	"github.com/ngaut/agent-git-service/internal/drive9/native"
+	"github.com/ngaut/agent-git-service/internal/drive9/receive"
 )
 
 // ReadLimits are reserved by the execution group, never selected by the
@@ -21,12 +23,35 @@ type ReadLimits struct {
 	BodyBytes         int64
 }
 
+const pushReportBytes = (2 << 20) + 8192
+
+// fits checks configured payload limits before admission. The launcher
+// must separately allow for allocation overhead and process working sets.
+func (l ReadLimits) fits(slot native.Resources, push bool) bool {
+	if l.BodyBytes <= 0 || l.BodyBytes >= int64(math.MaxInt) || l.TmpBytes == 0 || l.TmpBytes > math.MaxInt64 {
+		return false
+	}
+	page := uint64(os.Getpagesize())
+	tmp := (l.TmpBytes + page - 1) / page * page
+	fixed := uint64(l.IDBytes) + 8192
+	if push {
+		// Writable mounts also have a private 4 KiB hook socket tmpfs.
+		tmp += page
+		fixed += receive.MaxPrefixBytes + pushReportBytes + 1
+	}
+	if tmp > slot.TmpBytes || tmp > slot.MemoryBytes {
+		return false
+	}
+	// bufferCGI probes one byte beyond each body and report limit.
+	return fixed+uint64(l.BodyBytes)+1 <= slot.MemoryBytes-tmp
+}
+
 type readRunner func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, uint64, *os.File, *os.File) error
 
 // readHTTP requires a live primary binding. Its owner closes the repository
 // after this call. A partial CGI response must never receive a success EOF.
 func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group native.Group, limits ReadLimits, run readRunner) error {
-	if op == nil || op.mux == nil || op.start.GetScope() == nil || op.start.GetLimits() == nil || pool == nil || group == nil || run == nil || limits.BodyBytes <= 0 || limits.BodyBytes >= int64(^uint(0)>>1) || limits.TmpBytes == 0 {
+	if op == nil || op.mux == nil || op.start.GetScope() == nil || op.start.GetLimits() == nil || pool == nil || group == nil || run == nil || !limits.fits(pool.Reservation(), false) {
 		return ErrProtocol
 	}
 	route, err := ParseSmart(op.start)
