@@ -248,3 +248,11 @@ emit one final HTTP chunk, and propagate every send error. A completed stream
 indicates successful transport only. Publication depends on per-ref results.
 No production authority, process launcher or public listener is installed by
 this package.
+
+A repository bind requires whole-repository read access even on a write
+operation. The first publication seals mutation admission for that binding.
+RecoverySource must load a reauthorized pending record with the submitted
+subset. Recover performs a single result lookup over a regional mTLS client.
+Never pass a caller-selected backend or work item. Retain the fence and
+pending record on any unknown result. Only a confirmed abort permits
+business-level reconsideration. Never reissue PublishRefs during recovery.

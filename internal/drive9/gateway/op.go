@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"golang.org/x/net/http/httpguts"
 	"os"
 	"slices"
 	"strings"
@@ -10,6 +9,7 @@ import (
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/gitstore"
+	"golang.org/x/net/http/httpguts"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -34,7 +34,7 @@ func (op *Operation) bind(ctx context.Context, policy RepositoryPolicy, slot pb.
 	if write {
 		action = "write"
 	}
-	if req.Space != p.Space || p.ScopedRepoName != "" && p.ScopedRepoName != req.RepoName || !slices.Contains(p.AllowedActions, action) || write && p.WorkspaceReadOnly || req.CreateIfMissing && !slices.Contains(p.AllowedActions, "create") || strings.ContainsAny(req.Space+req.RepoName, "/\\\x00") || req.OpId != "" && req.OpId != op.start.OpId {
+	if req.Space != p.Space || p.ScopedRepoName != "" && p.ScopedRepoName != req.RepoName || !slices.Contains(p.AllowedActions, "read") || !slices.Contains(p.AllowedActions, action) || write && p.WorkspaceReadOnly || req.CreateIfMissing && !slices.Contains(p.AllowedActions, "create") || strings.ContainsAny(req.Space+req.RepoName, "/\\\x00") || req.OpId != "" && req.OpId != op.start.OpId {
 		return nil, "", os.ErrPermission
 	}
 	repo, e := op.mux.bind(ctx, req)

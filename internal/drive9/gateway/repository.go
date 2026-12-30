@@ -25,6 +25,7 @@ type repository struct {
 	fs       *repofs.FS
 	closed   atomic.Bool
 	mu       sync.Mutex
+	sealed   bool
 	dirty    map[uint64]bool
 	failed   error
 }
@@ -117,8 +118,14 @@ func (r *repository) Call(ctx context.Context, in *pb.FsRequest) (*pb.FsResponse
 			return nil, ErrProtocol
 		}
 	}
+	if mut && r.sealed {
+		return nil, ErrProtocol
+	}
 	if e := r.Check(ctx, mut); e != nil {
 		return nil, e
+	}
+	if in.GetPublishRefs() != nil {
+		r.sealed = true
 	}
 	callctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -185,10 +192,18 @@ func (r *repository) publish(ctx context.Context, i receive.Intent, source strin
 	if e != nil || res.Errno != 0 || res.ErrorCode != "" || len(res.RefStatuses) != len(i.Updates) {
 		return nil, errors.Join(receive.ErrUnknown, e)
 	}
+	return validateRefs(i, res.RefStatuses)
+}
+
+func validateRefs(i receive.Intent, refs []*pb.RefPublishStatus) (map[string]bool, error) {
+	if len(refs) == 0 || len(refs) != len(i.Updates) {
+		return nil, receive.ErrUnknown
+	}
 	statuses := map[string]bool{}
-	for j, s := range res.RefStatuses {
+	for j, s := range refs {
 		u := i.Updates[j]
-		if s == nil || s.RefName != u.Ref || s.Ok && s.CommittedOid != u.New {
+		_, duplicate := statuses[u.Ref]
+		if duplicate || s == nil || s.RefName != u.Ref || s.Ok && s.CommittedOid != u.New || i.Atomic && s.Ok != refs[0].Ok {
 			return nil, receive.ErrUnknown
 		}
 		statuses[u.Ref] = s.Ok

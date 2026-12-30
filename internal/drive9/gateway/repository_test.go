@@ -211,3 +211,52 @@ func TestPush(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteOnlyCannotMount(t *testing.T) {
+	s, w, _, start := setup(t, func(ctx context.Context, op *Operation) error {
+		_, _, err := op.bind(ctx, policy{"repo"}, 1)
+		if err == nil {
+			t.Error("write-only bare repository")
+		}
+		return err
+	})
+	start.Principal.AllowedActions = []string{"write"}
+	if e := s.Handle(w); e == nil {
+		t.Fatal("accepted")
+	}
+	for len(w.out) > 0 {
+		if (<-w.out).GetBindRepo() != nil {
+			t.Fatal("bound")
+		}
+	}
+}
+func TestSealed(t *testing.T) {
+	s, w, _, _ := setup(t, func(ctx context.Context, op *Operation) error {
+		r, _, err := op.bind(ctx, policy{"repo"}, 1)
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+		i := receive.Intent{Updates: []receive.Update{{Ref: "refs/heads/main", New: "1"}}}
+		if _, err := r.publish(ctx, i, "go_commit"); err != nil {
+			return err
+		}
+		if _, err := r.Call(ctx, &pb.FsRequest{Op: &pb.FsRequest_Mkdir{Mkdir: &pb.FsMkdirOp{RelPath: "objects/new"}}}); !errors.Is(err, ErrProtocol) {
+			t.Error("mutation after publication", err)
+		}
+		if _, err := r.publish(ctx, i, "go_commit"); !errors.Is(err, receive.ErrUnknown) {
+			t.Error("repeat publication", err)
+		}
+		if err := op.Respond(200, nil); err != nil {
+			return err
+		}
+		return op.WriteBody(nil, true)
+	})
+	done := run(s, w)
+	w.bindReply(t, 1)
+	q := w.next(t).GetFsRequest()
+	w.reply(&pb.FsResponse{ReqSeq: q.ReqSeq, MutSeq: q.MutSeq, RefStatuses: []*pb.RefPublishStatus{{RefName: "refs/heads/main", Ok: true, CommittedOid: "1"}}})
+	if e := <-done; e != nil {
+		t.Fatal(e)
+	}
+}
