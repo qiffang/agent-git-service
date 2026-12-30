@@ -422,7 +422,10 @@ reject routes outside Smart HTTP, incompatible push intent presence and
 invalid discovery CGI metadata. The authority still checks membership and
 policy. Only the dispatch path verifies the actual push body against the
 intent. Supply a fresh unstarted group per call and keep the delegated
-parent open through shutdown. The caller owns listener and client shutdown.
+parent open through shutdown. Check the cgroup v2 directory descriptor,
+worker identity and push budget before constructing endpoints. Delegation
+and cleanup controls are verified per leaf at execution time. The caller
+owns listener and client shutdown.
 
 On Linux, metadb.Authority.SmartHTTP dispatches an admitted operation.
 Receive-pack POST always uses PushHTTP and its frozen intent check.

@@ -19,16 +19,35 @@ type processLeaf struct {
 	name        string
 }
 
+// CheckCgroupParent checks the borrowed descriptor without creating any
+// groups. Write delegation and cleanup controls are tested on each new leaf.
+func CheckCgroupParent(parent *os.File) error {
+	if parent == nil {
+		return unix.EINVAL
+	}
+	info, err := parent.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return unix.EINVAL
+	}
+	var st unix.Statfs_t
+	if err := unix.Fstatfs(int(parent.Fd()), &st); err != nil {
+		return err
+	}
+	if st.Type != unix.CGROUP2_SUPER_MAGIC {
+		return unix.EINVAL
+	}
+	return nil
+}
+
 func newProcessLeaf(parent *os.File, r Resources) (*processLeaf, error) {
 	if parent == nil || r.MemoryBytes == 0 || r.Processes == 0 {
 		return nil, unix.EINVAL
 	}
-	var st unix.Statfs_t
-	if err := unix.Fstatfs(int(parent.Fd()), &st); err != nil {
+	if err := CheckCgroupParent(parent); err != nil {
 		return nil, err
-	}
-	if st.Type != unix.CGROUP2_SUPER_MAGIC {
-		return nil, unix.EINVAL
 	}
 	g := &processLeaf{parent: parent, name: "ags-" + rand.Text()}
 	if err := unix.Mkdirat(int(parent.Fd()), g.name, 0700); err != nil {

@@ -20,8 +20,13 @@ type Launch struct {
 	Writable                 uint8
 }
 
+// ValidIdentity checks the deployment fields shared by all launches.
+func ValidIdentity(uid, gid, idBytes uint32) bool {
+	return uid != 0 && gid != 0 && uid != ^uint32(0) && gid != ^uint32(0) && idBytes > 0 && idBytes <= 1<<31-1
+}
+
 func (l Launch) Options() (*fs.Options, error) {
-	if l.Ticket == (filepipe.Ticket{}) || l.IDBytes == 0 || l.IDBytes > 1<<31-1 || l.Frame < 4096 || l.Frame > 256<<10 || l.Writable > 1 || l.UID == 0 || l.GID == 0 || l.UID == ^uint32(0) || l.GID == ^uint32(0) {
+	if l.Ticket == (filepipe.Ticket{}) || !ValidIdentity(l.UID, l.GID, l.IDBytes) || l.Frame < 4096 || l.Frame > 256<<10 || l.Writable > 1 {
 		return nil, syscall.EINVAL
 	}
 	zero := time.Duration(0)

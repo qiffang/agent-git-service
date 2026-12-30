@@ -32,8 +32,11 @@ func (a *Authority) SmartHTTP(ctx context.Context, op *gateway.Operation, server
 // The caller owns the delegated parent until shutdown. newGroup must return
 // a fresh group which allocates no resources until Start.
 func (a *Authority) SmartEndpoints(t gateway.Transport, token, backend string, pool *native.Pool, parent *os.File, newGroup func() native.Group, limits gateway.ReadLimits) (*gateway.Endpoints, error) {
-	if a == nil || a.Store == nil || a.db == nil || a.policy == nil || pool == nil || !pool.Ready() || parent == nil || newGroup == nil {
+	if a == nil || a.Store == nil || a.db == nil || a.policy == nil || pool == nil || !pool.Ready() || newGroup == nil || !limits.SupportsSmartHTTP(pool.Reservation()) {
 		return nil, errState
+	}
+	if err := native.CheckCgroupParent(parent); err != nil {
+		return nil, err
 	}
 	return t.SmartEndpoints(token, a, backend, func(ctx context.Context, op *gateway.Operation, s *gateway.Server, b pb.Drive9GitBackendClient) error {
 		return a.SmartHTTP(ctx, op, s, b, pool, parent, newGroup(), limits)

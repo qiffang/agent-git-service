@@ -379,3 +379,34 @@ func TestCGIPipeCancellation(t *testing.T) {
 type bindingClose func() error
 
 func (f bindingClose) Close() error { return f() }
+
+func TestSmartHTTPStartupLimits(t *testing.T) {
+	slot := testNativePool().Reservation()
+	limits := ReadLimits{UID: 1, GID: 1, IDBytes: 1, TmpBytes: 1, BodyBytes: 1}
+	if !limits.SupportsSmartHTTP(slot) {
+		t.Fatal("minimum identity")
+	}
+	for _, v := range []uint32{0, ^uint32(0)} {
+		bad := limits
+		bad.UID = v
+		if bad.SupportsSmartHTTP(slot) {
+			t.Fatal("uid", v)
+		}
+		bad = limits
+		bad.GID = v
+		if bad.SupportsSmartHTTP(slot) {
+			t.Fatal("gid", v)
+		}
+	}
+	for _, v := range []uint32{0, 1 << 31} {
+		bad := limits
+		bad.IDBytes = v
+		if bad.SupportsSmartHTTP(slot) {
+			t.Fatal("ID budget", v)
+		}
+	}
+	limits.TmpBytes = slot.TmpBytes
+	if !limits.fits(slot, false) || limits.SupportsSmartHTTP(slot) {
+		t.Fatal("read-only budget")
+	}
+}

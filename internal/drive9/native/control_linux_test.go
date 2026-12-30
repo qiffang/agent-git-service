@@ -116,3 +116,27 @@ func TestRemoveRetriesWithOpenLeaf(t *testing.T) {
 		t.Fatal("retry or duplicate close")
 	}
 }
+
+func TestCgroupParentDescriptor(t *testing.T) {
+	if !errors.Is(CheckCgroupParent(nil), syscall.EINVAL) {
+		t.Fatal("nil parent")
+	}
+	f, err := os.CreateTemp(t.TempDir(), "regular")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if !errors.Is(CheckCgroupParent(f), syscall.EINVAL) {
+		t.Fatal("regular file")
+	}
+	d, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(CheckCgroupParent(d), os.ErrClosed) {
+		t.Fatal("closed parent")
+	}
+}

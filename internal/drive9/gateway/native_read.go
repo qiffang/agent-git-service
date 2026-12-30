@@ -26,6 +26,12 @@ type ReadLimits struct {
 
 const pushReportBytes = (2 << 20) + 8192
 
+// SupportsSmartHTTP requires a slot large enough for both reads and pushes.
+// Push accounting includes the read costs and additional private buffers.
+func (l ReadLimits) SupportsSmartHTTP(slot native.Resources) bool {
+	return adapter.ValidIdentity(l.UID, l.GID, l.IDBytes) && l.fits(slot, true)
+}
+
 // fits checks configured payload limits before admission. The launcher
 // must separately allow for allocation overhead and process working sets.
 func (l ReadLimits) fits(slot native.Resources, push bool) bool {
