@@ -55,7 +55,7 @@ func (f *FS) call(req *pb.FsRequest) (*pb.FsResponse, error) {
 			return nil, os.ErrNotExist
 		case 17:
 			return nil, os.ErrExist
-		case 13:
+		case 1, 13:
 			return nil, os.ErrPermission
 		case 20:
 			return nil, syscall.ENOTDIR
@@ -123,6 +123,9 @@ func (f *FS) OpenFile(name string, flags int, mode os.FileMode) (billy.File, err
 		return nil, fs.ErrInvalid
 	}
 	write := op.Flags != pb.OpenFlags_OPEN_RDONLY
+	if !write && op.Trunc || op.Exclusive && !op.Create {
+		return nil, fs.ErrInvalid
+	}
 	if !f.writable && (write || op.Create || op.Trunc) {
 		return nil, billy.ErrReadOnly
 	}
@@ -138,6 +141,9 @@ func (f *FS) OpenFile(name string, flags int, mode os.FileMode) (billy.File, err
 func (f *FS) TempFile(dir, prefix string) (billy.File, error) {
 	if _, err := f.resolve(dir); err != nil || strings.ContainsAny(prefix, "/\\\x00") {
 		return nil, fs.ErrInvalid
+	}
+	if dir == "/" {
+		dir = ""
 	}
 	for range 10 {
 		var nonce [16]byte
@@ -181,7 +187,7 @@ func (f *FS) stat(name string, follow bool) (os.FileInfo, error) {
 	if e != nil {
 		return nil, e
 	}
-	if r.Attr == nil {
+	if r.Attr == nil || r.Attr.Size < 0 {
 		return nil, syscall.EIO
 	}
 	return info{path.Base(p), r.Attr}, nil
@@ -201,11 +207,14 @@ func (f *FS) ReadDir(name string) ([]os.FileInfo, error) {
 		if e != nil {
 			return nil, e
 		}
+		if len(out)+len(r.Entries) > 65536 || len(r.NextCursor) > 4096 {
+			return nil, syscall.EOVERFLOW
+		}
 		if len(r.Entries) > 128 {
 			return nil, syscall.EIO
 		}
 		for _, d := range r.Entries {
-			if d == nil || d.Attr == nil || !fs.ValidPath(d.Name) || d.Name == "." || strings.ContainsAny(d.Name, "/\\\x00") || seen[d.Name] {
+			if d == nil || d.Attr == nil || d.Attr.Size < 0 || len(d.Name) > 255 || !fs.ValidPath(d.Name) || d.Name == "." || strings.ContainsAny(d.Name, "/\\\x00") || seen[d.Name] {
 				return nil, syscall.EIO
 			}
 			seen[d.Name] = true

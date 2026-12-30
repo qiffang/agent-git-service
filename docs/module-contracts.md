@@ -220,3 +220,11 @@ or server URL. Server-side root confinement and immutable object installation
 are required independently of local validation. Symlink creation and advisory
 file locks are unsupported on this Go path. Read-only operations never take
 write capability. Close reports any preceding write, flush or fsync error.
+
+A read-only handle can create a missing file on a writable repository. Creation
+is a durable mutation, but writes and truncates on that handle are forbidden.
+Truncate without write access and exclusive open without create are rejected.
+Append offsets come from the server. A Go directory listing fails explicitly
+above 65,536 entries (128 entries per page, 255 bytes per name, cursor up to
+4096 bytes). This initial memory budget requires compatibility testing before
+deployment. The adapter never returns a truncated listing as complete.

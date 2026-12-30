@@ -76,13 +76,17 @@ func (h *file) Write(b []byte) (int, error) {
 	if h.sticky != nil {
 		return 0, h.sticky
 	}
-	if int64(len(b)) > math.MaxInt64-h.off {
+	if !h.appendMode && int64(len(b)) > math.MaxInt64-h.off {
 		return 0, os.ErrInvalid
 	}
 	n := 0
 	for n < len(b) {
 		size := min(len(b)-n, h.fs.frame)
-		r, e := h.fs.call(&pb.FsRequest{Op: &pb.FsRequest_WriteAt{WriteAt: &pb.FsWriteAtOp{HandleId: h.id, Offset: h.off, Data: append([]byte(nil), b[n:n+size]...), Append: h.appendMode}}})
+		offset := h.off
+		if h.appendMode {
+			offset = 0
+		}
+		r, e := h.fs.call(&pb.FsRequest{Op: &pb.FsRequest_WriteAt{WriteAt: &pb.FsWriteAtOp{HandleId: h.id, Offset: offset, Data: append([]byte(nil), b[n:n+size]...), Append: h.appendMode}}})
 		if e != nil {
 			h.sticky = e
 			return n, e
