@@ -4,6 +4,7 @@ package native
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -34,6 +35,8 @@ func (f *kernelFiles) Call(_ context.Context, q *pb.FsRequest) (*pb.FsResponse, 
 	attr := &pb.FileAttr{LocalNodeId: "HEAD", Kind: pb.NodeKind_NODE_KIND_FILE, Mode: 0600, Nlink: 1, Size: int64(len(head))}
 	id := "write"
 	switch {
+	case q.GetReadDir() != nil && (q.GetReadDir().RelPath == "refs" || q.GetReadDir().RelPath == "objects"):
+		return &pb.FsResponse{}, nil
 	case q.GetStat() != nil && (q.GetStat().HandleId != 0 || q.GetStat().RelPath == "HEAD"):
 		return &pb.FsResponse{Attr: attr}, nil
 	case q.GetOpen() != nil && q.GetOpen().RelPath == "HEAD" && q.GetOpen().Flags == pb.OpenFlags_OPEN_RDONLY:
@@ -269,5 +272,70 @@ func TestMountInitFixture(t *testing.T) {
 	err = os.Mkdir("/repo.git/write", 0700)
 	if s.Writable == 0 && !errors.Is(err, unix.EROFS) || s.Writable == 1 && err != nil {
 		t.Fatal("mkdir", err)
+	}
+}
+
+// This test goes through the production init and adapter rather than
+// TestMountInitFixture. The minimal bare repository remains simulated.
+func TestPrivateHTTP(t *testing.T) {
+	const lsRefs = "0014command=ls-refs\n00010000"
+	for _, tc := range []struct {
+		name               string
+		req                CGI
+		body, kind, packet string
+	}{
+		{"fetch-discovery", CGI{Discovery: true}, "", "git-upload-pack-advertisement", "# service=git-upload-pack"},
+		{"push-discovery", CGI{Discovery: true, Receive: true}, "", "git-receive-pack-advertisement", "# service=git-receive-pack"},
+		{"ls-refs", CGI{Protocol: "version=2", Length: int64(len(lsRefs))}, lsRefs, "git-upload-pack-result", "0000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			files := new(kernelFiles)
+			ep, ticket, err := filepipe.New(files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			launch := adapter.Launch{UID: 1000, GID: 1000, Ticket: ticket, Frame: 4096, IDBytes: 4096}
+			input, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer input.Close()
+			defer w.Close()
+			if _, err = w.WriteString(tc.body); err != nil {
+				t.Fatal(err)
+			}
+			w.Close()
+			r, output, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			defer output.Close()
+			done := make(chan error, 1)
+			go func() { done <- RunRead(ctx, tc.req, ep, launch, 8<<20, input, output) }()
+			stop := context.AfterFunc(ctx, func() { r.Close() })
+			defer stop()
+			raw, err := io.ReadAll(io.LimitReader(r, 65537))
+			if err != nil || len(raw) > 65536 {
+				cancel()
+			}
+			runErr := <-done
+			if runErr != nil || err != nil || len(raw) > 65536 {
+				t.Fatal("Git HTTP", runErr, err, len(raw))
+			}
+			head, body, ok := bytes.Cut(raw, []byte("\r\n\r\n"))
+			if !ok || !bytes.Contains(head, []byte("Content-Type: application/x-"+tc.kind)) || !bytes.Contains(body, []byte(tc.packet)) || !bytes.HasSuffix(body, []byte("0000")) {
+				t.Fatal("invalid Git HTTP response")
+			}
+			if !tc.req.Discovery && string(body) != "0000" {
+				t.Fatal("unexpected empty repository refs")
+			}
+			if !files.readHead.Load() || files.created.Load() {
+				t.Fatal("unexpected repository operations")
+			}
+			assertMounts(t, false, 0)
+		})
 	}
 }

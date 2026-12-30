@@ -6,16 +6,24 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY internal/ internal/
 COPY cmd/ags-fuse/ cmd/ags-fuse/
-RUN go build -trimpath -o /out/ags-fuse ./cmd/ags-fuse && \
+COPY cmd/ags-init/ cmd/ags-init/
+RUN go build -trimpath -o /out/ags-init ./cmd/ags-init && \
+    go build -trimpath -o /out/ags-fuse ./cmd/ags-fuse && \
     go test -trimpath -tags drive9_fuse -c -o /out/native.test ./internal/drive9/native
 
 FROM alpine:3.21 AS runtime
-RUN apk add --no-cache git
+RUN apk add --no-cache git git-daemon
 # Only the immutable Git executable and its shared libraries enter the jail.
 RUN set -eu; \
     mkdir -p /runtime/usr/bin /runtime/tmp /runtime/repo.git; \
     cp /usr/bin/git /runtime/usr/bin/git; \
+    gitdir="$(git --exec-path)"; \
+    mkdir -p "/runtime$gitdir"; \
     ldd /usr/bin/git > /libraries; \
+    for name in git-http-backend git-upload-pack git-receive-pack; do \
+        cp -L "$gitdir/$name" "/runtime$gitdir/$name"; \
+        ldd "$gitdir/$name" >> /libraries; \
+    done; \
     awk '{ for (i=1;i<=NF;i++) if ($i ~ /^\//) print $i }' /libraries > /paths; \
     while read -r lib; do \
         mkdir -p "/runtime$(dirname "$lib")"; \
@@ -25,7 +33,8 @@ RUN set -eu; \
 
 FROM alpine:3.21
 COPY --from=runtime /runtime/ /usr/local/lib/ags-root/
+COPY --from=build /out/ags-init /usr/local/bin/ags-init
 COPY --from=build /out/ags-fuse /usr/local/bin/ags-fuse
 COPY --from=build /out/native.test /usr/local/bin/native.test
 RUN /usr/local/bin/native.test -test.run '^(TestStageMounts|TestRejectMountBeforePropagation|TestRuntimeRejectsRootIdentity)$'
-ENTRYPOINT ["/usr/local/bin/native.test", "-test.v", "-test.run", "^TestPrivateKernelMount$", "-test.timeout=60s"]
+ENTRYPOINT ["/usr/local/bin/native.test", "-test.v", "-test.run", "^TestPrivate(KernelMount|HTTP)$", "-test.timeout=150s"]

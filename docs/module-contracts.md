@@ -595,3 +595,9 @@ During first-push discovery the owner can create a repository in the
 bind request. Validate its write generation, then restrict the bound
 repository, Go filesystem and adapter launch to read-only access for
 the remaining GET. A subsequent receive-pack POST must bind separately.
+
+The test image also runs TestPrivateHTTP through RunRead, ags-init,
+ags-fuse and Git's HTTP backend with a minimal simulated bare repository.
+It checks upload and receive discovery and protocol v2 ls-refs, including
+the observed HEAD read and absence of parent mounts after each operation.
+It does not exercise receive-pack POST or the Drive9 storage service.
