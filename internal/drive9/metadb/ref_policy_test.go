@@ -89,3 +89,25 @@ func TestAuthorizeRefs(t *testing.T) {
 		})
 	}
 }
+
+func TestSmartAuthorityDoesNotGrantInternalWrites(t *testing.T) {
+	for _, path := range []string{"/gs1/demo.git/git-receive-pack", "/api/v3/repos/gs1/demo/git/commits"} {
+		t.Run(path, func(t *testing.T) {
+			d, f, r, _ := creationSetup(t)
+			f.owner.repo = reservation{id: 10, op: "create:original", ready: true}
+			r.HttpRequest = &pb.HttpRequestMeta{Path: path, Method: "POST", HasBody: true, ContentLength: -1}
+			r.PushIntent = nil
+			d.a.policy = branchPolicy{d.a.policy, func(*pb.SessionStart, uint64, string, string, []receive.Update) (map[receive.Update]gateway.RefDecision, error) {
+				t.Fatal("internal write reached push policy")
+				return nil, errState
+			}}
+			if b, err := d.a.ResolveRepository(t.Context(), r, 7, pb.RepoSlot_REPO_SLOT_PRIMARY); b != nil || !errors.Is(err, gateway.ErrDenied) {
+				t.Fatal(b, err)
+			}
+			update := receive.Update{Ref: "refs/heads/main", Old: strings.Repeat("1", 40), New: strings.Repeat("2", 40)}
+			if got, err := d.a.AuthorizeRefs(t.Context(), r, 7, "10", "go_commit", []receive.Update{update}); got != nil || !errors.Is(err, gateway.ErrDenied) {
+				t.Fatal(got, err)
+			}
+		})
+	}
+}

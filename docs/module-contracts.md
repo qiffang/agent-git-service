@@ -416,6 +416,14 @@ on any ambiguity. This lookup never mutates metadata or retries BindRepo.
 
 ### Reference authorization
 
+The current metadb.Authority grants writes only for Smart HTTP pushes.
+It accepts proc_receive with frozen intent, matching atomic mode and
+byte-identical push options. It does not grant internal Go writes, merges,
+rebases, Wiki updates, repairs or forks. The generic RepositoryStream
+go_commit method requires a separate resolver and policy for that action.
+Its input is a single atomic update without frozen intent or push options.
+The gateway rejects any other source until its action is wired.
+
 Only the trusted Go publisher can submit PublishRefs. The private file
 channel and ordinary repository calls cannot set AllowNonFf. Require a
 RefPolicy for Smart HTTP startup. Recheck the scope, epoch, ready repo ID

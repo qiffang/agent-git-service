@@ -21,7 +21,7 @@ import (
 )
 
 type repository struct {
-	refs     func(context.Context, string, []receive.Update) (map[receive.Update]RefDecision, error)
+	refs     func(context.Context, string, receive.Intent) (map[receive.Update]RefDecision, error)
 	ctx      context.Context
 	cancel   context.CancelFunc
 	m        *mux

@@ -13,6 +13,9 @@ import (
 
 // RecoverySource reauthorizes a durable work item and loads the exact
 // publication submitted to Drive9, including any non-atomic subset.
+// For a full policy denial load zero updates, not the original push.
+// Only an empty ABORTED result confirms zero published refs in this case.
+// It conveys no information about object cleanup.
 // The client must be pinned to the configured private regional endpoint.
 type RecoverySource interface {
 	PendingPublication(context.Context) (*pb.QueryOperationResultRequest, receive.Intent, error)

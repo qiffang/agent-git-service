@@ -111,8 +111,11 @@ func (op *Operation) bindResolved(ctx context.Context, policy RepositoryPolicy, 
 	repo, e := op.mux.bind(ctx, req, routeErr == nil && route.Discovery)
 	if e == nil && repo.writable {
 		if auth, ok := policy.(RefPolicy); ok {
-			repo.refs = func(c context.Context, source string, updates []receive.Update) (map[receive.Update]RefDecision, error) {
-				return auth.AuthorizeRefs(c, op.Start(), op.epoch, req.RepoId, source, updates)
+			repo.refs = func(c context.Context, source string, intent receive.Intent) (map[receive.Update]RefDecision, error) {
+				if !validPublicationSource(op.start.PushIntent, source, intent) {
+					return nil, ErrProtocol
+				}
+				return auth.AuthorizeRefs(c, op.Start(), op.epoch, req.RepoId, source, slices.Clone(intent.Updates))
 			}
 		}
 	}

@@ -101,12 +101,12 @@ func TestPublishSubset(t *testing.T) {
 	b := receive.Update{Ref: "refs/heads/topic", Old: a.New, New: strings.Repeat("0", 40)}
 	for _, tc := range []string{"ok", "wrong receipt", "atomic", "all", "unknown", "extra", "errno", "missing policy"} {
 		t.Run(tc, func(t *testing.T) {
-			s, w, _, _ := setup(t, func(ctx context.Context, op *Operation) error {
+			s, w, _, start := setup(t, func(ctx context.Context, op *Operation) error {
 				var p RepositoryPolicy = mixedPolicy{policy{"repo"}, t, tc != "atomic" && tc != "ok" && tc != "wrong receipt"}
 				if tc == "missing policy" {
 					p = struct{ RepositoryPolicy }{policy{"repo"}}
 				}
-				r, _, err := op.bind(ctx, p, 1)
+				r, _, err := op.bindResolved(ctx, p, 1)
 				if err != nil {
 					return err
 				}
@@ -141,6 +141,8 @@ func TestPublishSubset(t *testing.T) {
 				}
 				return op.WriteBody(nil, true)
 			})
+			start.HttpRequest.Path = "/space/repo.git/git-receive-pack"
+			start.PushIntent = &pb.FrozenPushIntent{Atomic: tc == "atomic", HasPushOptions: true, PushOptions: [][]byte{[]byte("option")}, Refs: []*pb.ExpectedRefIntent{{RefName: a.Ref, OldOid: a.Old, NewOid: a.New}, {RefName: b.Ref, OldOid: b.Old, NewOid: b.New}}}
 			done := run(s, w)
 			w.bindReply(t, 1)
 			if tc == "ok" || tc == "wrong receipt" {
@@ -179,6 +181,50 @@ func TestPublishSubset(t *testing.T) {
 				if (<-w.out).GetFsRequest() != nil {
 					t.Fatal("unexpected publication")
 				}
+			}
+		})
+	}
+}
+
+func TestPublicationSource(t *testing.T) {
+	u := receive.Update{Ref: "refs/heads/main", Old: strings.Repeat("1", 40), New: strings.Repeat("2", 40)}
+	for _, tc := range []string{"push", "commit", "unknown", "empty", "missing frozen", "frozen commit", "atomic", "option flag", "option count", "option data", "commit options", "commit non atomic", "commit multiple"} {
+		t.Run(tc, func(t *testing.T) {
+			source := "proc_receive"
+			i := receive.Intent{Atomic: true, Updates: []receive.Update{u}, PushOptions: true, Options: []string{"a\xff"}}
+			f := &pb.FrozenPushIntent{Atomic: true, HasPushOptions: true, PushOptions: [][]byte{[]byte("a\xff")}, Refs: []*pb.ExpectedRefIntent{{RefName: u.Ref, OldOid: u.Old, NewOid: u.New}}}
+			if strings.HasPrefix(tc, "commit") || tc == "frozen commit" {
+				source = "go_commit"
+				if tc != "commit options" {
+					i.PushOptions = false
+					i.Options = nil
+				}
+				if tc != "frozen commit" {
+					f = nil
+				}
+			}
+			switch tc {
+			case "unknown":
+				source = "fake"
+			case "empty":
+				source = ""
+			case "missing frozen":
+				f = nil
+			case "atomic":
+				i.Atomic = false
+			case "option flag":
+				i.PushOptions = false
+			case "option count":
+				i.Options = nil
+			case "option data":
+				i.Options[0] = "b"
+			case "commit non atomic":
+				i.Atomic = false
+			case "commit multiple":
+				i.Updates = append(i.Updates, u)
+			}
+			if validPublicationSource(f, source, i) != (tc == "push" || tc == "commit") {
+				t.Fatal(tc)
 			}
 		})
 	}

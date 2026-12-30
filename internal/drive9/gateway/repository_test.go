@@ -268,7 +268,7 @@ func TestSealed(t *testing.T) {
 			return err
 		}
 		defer r.Close()
-		i := receive.Intent{Updates: []receive.Update{{Ref: "refs/heads/main", New: "1"}}}
+		i := receive.Intent{Atomic: true, Updates: []receive.Update{{Ref: "refs/heads/main", New: "1"}}}
 		if _, err := r.publish(ctx, i, "go_commit"); err != nil {
 			return err
 		}

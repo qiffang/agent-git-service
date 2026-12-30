@@ -2,7 +2,7 @@ package gateway
 
 import (
 	"context"
-	"slices"
+
 	"strings"
 	"time"
 
@@ -36,7 +36,7 @@ func (r *repository) planRefs(ctx context.Context, i receive.Intent, source stri
 	defer cancel()
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer stop()
-	decisions, err := r.refs(check, source, slices.Clone(i.Updates))
+	decisions, err := r.refs(check, source, i)
 	if err != nil {
 		return nil, err
 	}
@@ -78,4 +78,25 @@ func selectRefs(i receive.Intent, source string, decisions map[receive.Update]Re
 		op.Updates = nil
 	}
 	return op, nil
+}
+
+// Validate the original batch before filtering. An empty wire batch may
+// result from denials, never from dropping the frozen flags or options.
+func validPublicationSource(f *pb.FrozenPushIntent, source string, i receive.Intent) bool {
+	switch source {
+	case "go_commit":
+		return f == nil && i.Atomic && len(i.Updates) == 1 && !i.PushOptions && len(i.Options) == 0
+	case "proc_receive":
+		if f == nil || f.Atomic != i.Atomic || f.HasPushOptions != i.PushOptions || len(f.PushOptions) != len(i.Options) || !i.PushOptions && len(i.Options) > 0 {
+			return false
+		}
+		for n, v := range i.Options {
+			if v != string(f.PushOptions[n]) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
