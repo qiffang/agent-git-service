@@ -51,13 +51,13 @@ func TestTiDBAdmission(t *testing.T) {
 		}{
 			{gate, []any{k.tenant, fs, 0}}, {lockGate, []any{k.tenant, fs, 0}}, {advance, []any{2, false, k.tenant, fs, 0}},
 			{mapping, []any{k.tenant, fs, "credential_lineage", sub, 1}},
-			{pinned, []any{k.tenant, fs, id, 1, "op", 1, "credential_lineage", sub, expiry}},
+			{pinned, []any{k.tenant, fs, id, 1, "op", 1, "credential_lineage", sub, expiry, make([]byte, 32)}},
 			{change, []any{k.tenant, fs, "change"}},
 		} {
 			checkPointPlan(t, ctx, setup, p.q, p.args...)
 		}
 	}
-	req := &pb.SessionStart{OpId: "op", SessionId: id, Scope: &pb.WorkspaceScope{TenantId: k.tenant, FsId: k.fs, FsGeneration: 1, DataAuthEpoch: 1}, Principal: &pb.VerifiedPrincipal{SubjectType: "credential_lineage", SubjectId: sub}, Limits: &pb.SessionLimits{DeadlineUnixMs: expiry}}
+	req := &pb.SessionStart{OpId: "op", SessionId: id, Scope: &pb.WorkspaceScope{TenantId: k.tenant, FsId: k.fs, FsGeneration: 1, DataAuthEpoch: 1}, Principal: &pb.VerifiedPrincipal{SubjectType: "credential_lineage", SubjectId: sub, Space: "space"}, Limits: &pb.SessionLimits{DeadlineUnixMs: expiry}}
 	var replicas []*Authority
 	for range 2 {
 		s, e := Open(dsn)

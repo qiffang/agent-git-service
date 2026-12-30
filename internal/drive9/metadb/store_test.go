@@ -1,6 +1,7 @@
 package metadb
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -14,10 +15,12 @@ import (
 	"github.com/go-sql-driver/mysql"
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
+	"google.golang.org/protobuf/proto"
 )
 
 // Scripted driver exercises database/sql's prepare and transaction path.
 type fake struct {
+	grant                                                                                 []byte
 	t                                                                                     *testing.T
 	prepares, execs, queries, locks, updates, records, claims, commits, rollbacks, checks int
 	fail                                                                                  string
@@ -85,6 +88,9 @@ func (s *stmt) ExecContext(_ context.Context, args []driver.NamedValue) (driver.
 			return driver.RowsAffected(0), nil
 		}
 	case claim:
+		if f.claims == 0 {
+			f.grant = bytes.Clone(args[10].Value.([]byte))
+		}
 		f.claims++
 		if f.claims > 1 {
 			return nil, &mysql.MySQLError{Number: 1062}
@@ -159,6 +165,9 @@ func (s *stmt) QueryContext(_ context.Context, args []driver.NamedValue) (driver
 			r.data = []driver.Value{int64(7), true, int64(3), false}
 		}
 	case mapping, pinned:
+		if s.q == pinned && !bytes.Equal(f.grant, args[9].Value.([]byte)) {
+			r.done = true
+		}
 		r.data = []driver.Value{int64(9)}
 		if f.fail == "remap" && s.q == pinned {
 			r.data[0] = int64(10)
@@ -238,7 +247,7 @@ func TestAdmission(t *testing.T) {
 		t.Fatal(e)
 	}
 	ctx := t.Context()
-	req := &pb.SessionStart{SessionId: strings.Repeat("a", 64), OpId: "o", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 3}, Principal: &pb.VerifiedPrincipal{SubjectType: "credential_lineage", SubjectId: "iam:x"}, Limits: &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli()}}
+	req := &pb.SessionStart{SessionId: strings.Repeat("a", 64), OpId: "o", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 3, DataAuthEpoch: 1}, Principal: &pb.VerifiedPrincipal{SubjectType: "credential_lineage", SubjectId: "iam:x", Space: "space"}, Limits: &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli()}}
 	epoch, e := a.Admit(ctx, req)
 	if e != nil || epoch != 7 || f.locks != 1 {
 		t.Fatal(epoch, e)
@@ -412,7 +421,7 @@ func TestAdmissionFailures(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			req := &pb.SessionStart{SessionId: strings.Repeat("a", 64), OpId: "op", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 3}, Principal: &pb.VerifiedPrincipal{SubjectType: "credential_lineage", SubjectId: "iam:x"}, Limits: &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli()}}
+			req := &pb.SessionStart{SessionId: strings.Repeat("a", 64), OpId: "op", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 3, DataAuthEpoch: 1}, Principal: &pb.VerifiedPrincipal{SubjectType: "credential_lineage", SubjectId: "iam:x", Space: "space"}, Limits: &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli()}}
 			if e = a.Check(t.Context(), req, 0); !errors.Is(e, gateway.ErrDenied) || f.prepares != 0 {
 				t.Fatal(e)
 			}
@@ -457,5 +466,48 @@ func TestAdmissionFailures(t *testing.T) {
 				t.Fatal(f)
 			}
 		})
+	}
+}
+
+func TestSessionGrant(t *testing.T) {
+	s, f := fixture(t, "session")
+	a, e := s.WithPolicy(f)
+	if e != nil {
+		t.Fatal(e)
+	}
+	p := &pb.VerifiedPrincipal{SubjectType: "workspace_owner", SubjectId: "drive9_owner:ws", Space: "space", ScopedRepoName: "demo", AllowedActions: []string{"read"}, ApiKeyId: "key", ApiKeyVersion: 1}
+	req := &pb.SessionStart{SessionId: strings.Repeat("a", 64), OpId: "op", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 3, DataAuthEpoch: 1}, Principal: p, Limits: &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli()}}
+	epoch, e := a.Admit(t.Context(), req)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = a.Check(t.Context(), req, epoch); e != nil {
+		t.Fatal(e)
+	}
+	for _, field := range []string{"repo", "space", "grant", "key", "version", "epoch", "readonly", "missing epoch", "missing space"} {
+		copy := proto.Clone(req).(*pb.SessionStart)
+		switch field {
+		case "repo":
+			copy.Principal.ScopedRepoName = ""
+		case "space":
+			copy.Principal.Space = "other"
+		case "grant":
+			copy.Principal.AllowedActions = append(copy.Principal.AllowedActions, "write")
+		case "key":
+			copy.Principal.ApiKeyId = "other"
+		case "version":
+			copy.Principal.ApiKeyVersion++
+		case "epoch":
+			copy.Scope.DataAuthEpoch++
+		case "readonly":
+			copy.Principal.WorkspaceReadOnly = true
+		case "missing epoch":
+			copy.Scope.DataAuthEpoch = 0
+		case "missing space":
+			copy.Principal.Space = ""
+		}
+		if e := a.Check(t.Context(), copy, epoch); !errors.Is(e, gateway.ErrDenied) || f.checks != 2 {
+			t.Fatal(field, e, f.checks)
+		}
 	}
 }

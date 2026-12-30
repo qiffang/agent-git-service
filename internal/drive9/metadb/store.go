@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
+	"google.golang.org/protobuf/proto"
 )
 
 var errState = errors.New("inconsistent Drive9 metadata")
@@ -187,11 +189,21 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 	if _, err := hex.DecodeString(start.SessionId); err != nil || start.Limits.DeadlineUnixMs <= time.Now().UnixMilli() || start.Limits.DeadlineUnixMs > time.Now().Add(15*time.Minute).UnixMilli() {
 		return 0, gateway.ErrDenied
 	}
+	// Pin the server-issued grant, including the single-repo restriction and
+	// credential version. A subject mapping alone cannot distinguish tickets.
+	if start.Scope.DataAuthEpoch == 0 || start.Principal.Space == "" {
+		return 0, gateway.ErrDenied
+	}
+	grant, err := (proto.MarshalOptions{Deterministic: true}).Marshal(&pb.SessionStart{Scope: start.Scope, Principal: start.Principal})
+	if err != nil {
+		return 0, gateway.ErrDenied
+	}
+	digest := sha256.Sum256(grant)
 	id := strings.ToLower(start.SessionId)
 	k := scope{sub.TenantID, sub.FSID}
 	var epoch uint64
 	var user int64
-	err := a.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
+	err = a.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
 		q := gate
 		if admit {
 			q = lockGate
@@ -216,13 +228,13 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 		}
 		if !admit {
 			var original int64
-			e = tx.QueryRowContext(ctx, pinned, k.tenant, k.fs, id, v.generation, start.OpId, v.epoch, sub.Type, sub.ID, start.Limits.DeadlineUnixMs).Scan(&original)
+			e = tx.QueryRowContext(ctx, pinned, k.tenant, k.fs, id, v.generation, start.OpId, v.epoch, sub.Type, sub.ID, start.Limits.DeadlineUnixMs, digest[:]).Scan(&original)
 			if errors.Is(e, sql.ErrNoRows) || e == nil && original != user {
 				return gateway.ErrDenied
 			}
 			return e
 		}
-		e = exactlyOne(tx.ExecContext(ctx, claim, k.tenant, k.fs, id, v.generation, start.OpId, start.Limits.DeadlineUnixMs, user, v.epoch, sub.Type, sub.ID))
+		e = exactlyOne(tx.ExecContext(ctx, claim, k.tenant, k.fs, id, v.generation, start.OpId, start.Limits.DeadlineUnixMs, user, v.epoch, sub.Type, sub.ID, digest[:]))
 		var dbErr *mysql.MySQLError
 		if errors.As(e, &dbErr) && dbErr.Number == 1062 {
 			return gateway.ErrDenied

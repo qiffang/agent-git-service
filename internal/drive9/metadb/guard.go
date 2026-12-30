@@ -28,8 +28,8 @@ const (
 	advance   = "UPDATE perm_gates SET auth_epoch=?,fs_deleted=? WHERE tenant_id=? AND fs_id=? AND shard=?"
 	change    = "SELECT auth_epoch,fs_deleted,fs_generation,requested_delete FROM ags_epoch_changes WHERE tenant_id=? AND fs_id=? AND change_id=?"
 	record    = "INSERT INTO ags_epoch_changes (tenant_id,fs_id,change_id,auth_epoch,fs_deleted,fs_generation,requested_delete) VALUES (?,?,?,?,?,?,?)"
-	claim     = "INSERT INTO ags_sessions (tenant_id,fs_id,session_id,fs_generation,op_id,expires_ms,user_id,auth_epoch,subject_type,subject_id) VALUES (?,?,?,?,?,?,?,?,?,?)"
-	pinned    = "SELECT user_id FROM ags_sessions WHERE tenant_id=? AND fs_id=? AND session_id=? AND fs_generation=? AND op_id=? AND auth_epoch=? AND subject_type=? AND subject_id=? AND expires_ms=?"
+	claim     = "INSERT INTO ags_sessions (tenant_id,fs_id,session_id,fs_generation,op_id,expires_ms,user_id,auth_epoch,subject_type,subject_id,grant_digest) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+	pinned    = "SELECT user_id FROM ags_sessions WHERE tenant_id=? AND fs_id=? AND session_id=? AND fs_generation=? AND op_id=? AND auth_epoch=? AND subject_type=? AND subject_id=? AND expires_ms=? AND grant_digest=?"
 	mapping   = "SELECT user_id FROM ags_subjects WHERE tenant_id=? AND fs_id=? AND subject_type=? AND subject_id=? AND fs_generation=?"
 )
 

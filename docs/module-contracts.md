@@ -325,3 +325,10 @@ the original result. Changing the intent under the same ID fails.
 Session expiry is capped at 15 minutes before admission. Oversize scope,
 subject and operation keys are permanent denials. Measure check counts
 and total time per large pack alongside point plans and revocation latency.
+
+An admitted session pins a digest of the exact workspace scope and
+verified principal, including data epoch, credential version, space,
+repository constraint and allowed actions. Checks compare it on the
+session primary key before invoking policy. This is a same-session
+consistency check. The digest neither authenticates the peer nor replaces
+current policy verification.

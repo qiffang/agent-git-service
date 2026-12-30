@@ -18,6 +18,7 @@ CREATE TABLE ags_sessions (
  op_id VARBINARY(255) NOT NULL, expires_ms BIGINT NOT NULL,
  user_id BIGINT NOT NULL, auth_epoch BIGINT NOT NULL,
  subject_type VARBINARY(32) NOT NULL, subject_id VARBINARY(2048) NOT NULL,
+ grant_digest BINARY(32) NOT NULL,
  PRIMARY KEY (tenant_id,fs_id,session_id),
  KEY by_expiry (tenant_id,fs_id,expires_ms,session_id)
 );
