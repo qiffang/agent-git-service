@@ -600,7 +600,10 @@ The test image also runs TestPrivateHTTP through RunRead, ags-init,
 ags-fuse and Git's HTTP backend with a minimal simulated bare repository.
 It checks upload and receive discovery and protocol v2 ls-refs, including
 the observed HEAD read and absence of parent mounts after each operation.
-It does not exercise receive-pack POST or the Drive9 storage service.
+For receive-pack POST it invokes RunPush with delete-only commands,
+checks both denial and acceptance against a simulated publisher and
+verifies the final report. No real Drive9 storage or pack writes are
+exercised by this fixture.
 
 Linux Operation.ReadHTTP takes a live read-only primary binding and a
 fresh execution group from its caller. The group must reserve space for

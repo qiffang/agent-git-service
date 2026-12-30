@@ -85,3 +85,26 @@ func TestRejectInitRecord(t *testing.T) {
 		}
 	}
 }
+
+func TestReceiveRecordModes(t *testing.T) {
+	for _, version := range []uint8{1, 2, 3} {
+		for _, writable := range []uint8{0, 1, 2} {
+			for _, method := range []uint8{advertiseUpload, advertiseReceive, uploadPack, receivePack, 5} {
+				r := sampleRecord()
+				r.Version, r.Mount.Writable, r.Method = version, writable, method
+				if method >= uploadPack {
+					r.Length = 100
+				}
+				valid := version == 1 && writable == 0 && method < receivePack || version == 2 && writable == 1 && method == receivePack
+				var b bytes.Buffer
+				if err := binary.Write(&b, binary.BigEndian, r); err != nil {
+					t.Fatal(err)
+				}
+				_, req, _, err := decodeInit(&b)
+				if (err == nil) != valid || valid && (req.Receive && !req.Discovery) != (method == receivePack) {
+					t.Fatal(r, err)
+				}
+			}
+		}
+	}
+}

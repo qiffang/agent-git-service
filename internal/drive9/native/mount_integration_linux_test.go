@@ -20,6 +20,7 @@ import (
 	"github.com/ngaut/agent-git-service/internal/drive9/adapter"
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
+	"github.com/ngaut/agent-git-service/internal/drive9/receive"
 	"golang.org/x/sys/unix"
 )
 
@@ -285,11 +286,14 @@ func TestMountInitFixture(t *testing.T) {
 // TestMountInitFixture. The minimal bare repository remains simulated.
 func TestPrivateHTTP(t *testing.T) {
 	const lsRefs = "0014command=ls-refs\n00010000"
+	u, del := deleteRequest()
 	for _, tc := range []struct {
 		name               string
 		req                CGI
 		body, kind, packet string
 	}{
+		{"allow-delete", CGI{Receive: true, Length: int64(len(del))}, del, "git-receive-pack-result", "ok " + u.Ref + "\n"},
+		{"deny-delete", CGI{Receive: true, Length: int64(len(del))}, del, "git-receive-pack-result", "ng " + u.Ref + " denied\n"},
 		{"fetch-discovery", CGI{Discovery: true}, "", "git-upload-pack-advertisement", "# service=git-upload-pack"},
 		{"push-discovery", CGI{Discovery: true, Receive: true}, "", "git-receive-pack-advertisement", "# service=git-receive-pack"},
 		{"ls-refs", CGI{Protocol: "version=2", Length: int64(len(lsRefs))}, lsRefs, "git-upload-pack-result", "0000"},
@@ -320,7 +324,21 @@ func TestPrivateHTTP(t *testing.T) {
 			defer r.Close()
 			defer output.Close()
 			done := make(chan error, 1)
-			go func() { done <- RunRead(ctx, tc.req, ep, launch, 8<<20, input, output) }()
+			var gate *receive.Gate
+			calls := 0
+			if tc.req.Receive && !tc.req.Discovery {
+				launch.Writable = 1
+				gate, err = receive.New(receive.Intent{Updates: []receive.Update{u}, ReportV2: true}, func(context.Context, receive.Intent) (map[string]bool, error) {
+					calls++
+					return map[string]bool{u.Ref: tc.name == "allow-delete"}, nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				go func() { done <- RunPush(ctx, tc.req, ep, launch, 8<<20, input, output, gate) }()
+			} else {
+				go func() { done <- RunRead(ctx, tc.req, ep, launch, 8<<20, input, output) }()
+			}
 			stop := context.AfterFunc(ctx, func() { r.Close() })
 			defer stop()
 			raw, err := io.ReadAll(io.LimitReader(r, 65537))
@@ -335,13 +353,18 @@ func TestPrivateHTTP(t *testing.T) {
 			if !ok || !bytes.Contains(head, []byte("Content-Type: application/x-"+tc.kind)) || !bytes.Contains(body, []byte(tc.packet)) || !bytes.HasSuffix(body, []byte("0000")) {
 				t.Fatal("invalid Git HTTP response")
 			}
-			if !tc.req.Discovery && string(body) != "0000" {
+			if gate != nil {
+				verified, e := gate.Report(bytes.NewReader(body))
+				if e != nil || calls != 1 || !bytes.Contains(verified, []byte(tc.packet)) {
+					t.Fatal("unverified publication", calls, e)
+				}
+			} else if !tc.req.Discovery && string(body) != "0000" {
 				t.Fatal("unexpected empty repository refs")
 			}
 			if !files.readHead.Load() || files.created.Load() {
 				t.Fatal("unexpected repository operations")
 			}
-			assertMounts(t, false, 0)
+			assertMounts(t, false, launch.Writable)
 		})
 	}
 }

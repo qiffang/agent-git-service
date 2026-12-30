@@ -40,4 +40,4 @@ COPY --from=build /out/ags-init /usr/local/bin/ags-init
 COPY --from=build /out/ags-fuse /usr/local/bin/ags-fuse
 COPY --from=build /out/native.test /usr/local/bin/native.test
 RUN /usr/local/bin/native.test -test.run '^(TestStageMounts|TestRejectMountBeforePropagation|TestRuntimeRejectsRootIdentity)$'
-ENTRYPOINT ["/usr/local/bin/native.test", "-test.v", "-test.run", "^TestPrivate(KernelMount|HTTP)$", "-test.timeout=150s"]
+ENTRYPOINT ["/usr/local/bin/native.test", "-test.v", "-test.run", "^TestPrivate(KernelMount|HTTP)$", "-test.timeout=200s"]

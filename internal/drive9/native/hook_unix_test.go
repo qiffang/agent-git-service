@@ -3,10 +3,15 @@
 package native
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -84,5 +89,73 @@ func TestHookRelay(t *testing.T) {
 				t.Fatal(calls)
 			}
 		})
+	}
+}
+
+func deleteRequest() (receive.Update, string) {
+	u := receive.Update{Old: strings.Repeat("1", 40), New: strings.Repeat("0", 40), Ref: "refs/heads/topic"}
+	line := u.Old + " " + u.New + " " + u.Ref + "\x00report-status-v2 delete-refs\n"
+	return u, fmt.Sprintf("%04x%s0000", len(line)+4, line)
+}
+
+// Exercise the double Relay and real proc-receive program without requiring
+// Linux namespaces. Only the publishing decision and storage are simulated.
+func TestGitHookHTTP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	root, err := os.MkdirTemp("/tmp", "ags-hook-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	socket := filepath.Join(root, "hook")
+	hooks := filepath.Join(root, "hooks")
+	if b, e := exec.CommandContext(ctx, "git", "init", "-q", "--bare", filepath.Join(root, "repo.git")).CombinedOutput(); e != nil {
+		t.Fatal(e, string(b))
+	}
+	if b, e := exec.CommandContext(ctx, "go", "build", "-ldflags", "-X main.socket="+socket, "-o", filepath.Join(hooks, "proc-receive"), "../../../cmd/ags-proc-receive").CombinedOutput(); e != nil {
+		t.Fatal(e, string(b))
+	}
+	u, body := deleteRequest()
+	for _, allow := range []bool{false, true} {
+		calls := 0
+		gate, e := receive.New(receive.Intent{Updates: []receive.Update{u}, ReportV2: true}, func(context.Context, receive.Intent) (map[string]bool, error) {
+			calls++
+			return map[string]bool{u.Ref: allow}, nil
+		})
+		if e != nil {
+			t.Fatal(e)
+		}
+		l, e := net.Listen("unix", socket)
+		if e != nil {
+			t.Fatal(e)
+		}
+		a, b := net.Pipe()
+		done := make(chan error, 1)
+		go func() { done <- servePublication(ctx, a, gate) }()
+		cmd := exec.CommandContext(ctx, "git", "http-backend")
+		cmd.Env = CGI{Receive: true, Length: int64(len(body))}.Environment()
+		cmd.Env[slices.Index(cmd.Env, "GIT_PROJECT_ROOT=/")] = "GIT_PROJECT_ROOT=" + root
+		cmd.Env[slices.Index(cmd.Env, "GIT_CONFIG_VALUE_0=/usr/libexec/ags-hooks")] = "GIT_CONFIG_VALUE_0=" + hooks
+		cmd.Stdin = strings.NewReader(body)
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		runErr := runWithHook(l, b, cmd.Run)
+		serverErr := <-done
+		if runErr != nil || serverErr != nil || calls != 1 {
+			t.Fatal(runErr, serverErr, calls)
+		}
+		head, status, ok := bytes.Cut(out.Bytes(), []byte("\r\n\r\n"))
+		if !ok || !bytes.Contains(head, []byte("Content-Type: application/x-git-receive-pack-result")) {
+			t.Fatal("missing headers")
+		}
+		verified, e := gate.Report(bytes.NewReader(status))
+		want := "ng " + u.Ref + " denied\n"
+		if allow {
+			want = "ok " + u.Ref + "\n"
+		}
+		if e != nil || !bytes.Contains(verified, []byte(want)) {
+			t.Fatal(e, string(status))
+		}
 	}
 }
