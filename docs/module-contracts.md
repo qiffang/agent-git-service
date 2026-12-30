@@ -503,3 +503,12 @@ Launch.Handshake owns both parent pipe ends. It requires a startup deadline,
 writes exactly one configuration, closes the writer, and accepts only the
 matching 32-byte response followed by EOF. Both pipes close on failure or
 cancellation. The parent must independently track the file channel and child.
+
+Linux native.StartAdapter consumes an already mounted device descriptor.
+The caller supplies a deadline covering the operation. The child receives
+the device, a private Unix socket and two pipes, an empty environment and
+the configured unprivileged identity. The supervisor must abort active Git
+work on Lost, even when a file call has yet to drain. Stop requests shutdown.
+Done requires both process reaping and file endpoint termination. Wait returns
+the termination reasons, including cancellation and EOF during teardown.
+This helper neither creates a mount nor verifies cleanup of a namespace.
