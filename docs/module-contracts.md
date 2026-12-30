@@ -498,3 +498,8 @@ read-only mode and Git UID/GID on the mount and provide a frame size from
 4096 to 262144 bytes. The adapter disables writeback and passthrough and
 sets zero metadata TTLs. It does not create the namespace or the mount.
 A successful process exit alone never confirms a Git operation.
+
+Launch.Handshake owns both parent pipe ends. It requires a startup deadline,
+writes exactly one configuration, closes the writer, and accepts only the
+matching 32-byte response followed by EOF. Both pipes close on failure or
+cancellation. The parent must independently track the file channel and child.
