@@ -19,13 +19,20 @@ import (
 	"github.com/ngaut/agent-git-service/internal/drive9/receive"
 )
 
+type denyUpdates struct{ policy }
+
+func (denyUpdates) AuthorizeRefs(_ context.Context, _ *pb.SessionStart, _ uint64, _, _ string, u []receive.Update) (map[receive.Update]RefDecision, error) {
+	return map[receive.Update]RefDecision{u[0]: RejectRef}, nil
+}
+
 func TestNativePushHTTP(t *testing.T) {
 	packet := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 	old, next, ref := strings.Repeat("1", 40), strings.Repeat("0", 40), "refs/heads/topic"
 	line := old + " " + next + " " + ref
 	body := packet(line+"\x00report-status-v2 delete-refs") + "0000"
-	for _, name := range []string{"stream", "empty EOF", "buffer", "cancel stream", "cancel buffer", "too large", "denied", "no hook", "unconfirmed", "conflict", "exit", "cleanup", "oversize report", "incomplete"} {
+	for _, name := range []string{"stream", "empty EOF", "buffer", "cancel stream", "cancel buffer", "too large", "policy denied", "policy unknown", "denied", "no hook", "unconfirmed", "conflict", "exit", "cleanup", "oversize report", "incomplete"} {
 		t.Run(name, func(t *testing.T) {
+			localDenial := name == "policy denied" || name == "policy unknown"
 			cancelBody := name == "cancel stream" || name == "cancel buffer"
 			buffered := name == "buffer" || name == "cancel buffer"
 			inputRead := make(chan struct{})
@@ -38,9 +45,9 @@ func TestNativePushHTTP(t *testing.T) {
 				limits.BodyBytes = int64(len(body))
 			}
 			publish := !cancelBody && name != "too large" && name != "no hook" && name != "unconfirmed" && name != "incomplete"
-			success := name == "empty EOF" || name == "stream" || name == "buffer" || name == "denied" || name == "no hook"
+			success := name == "policy denied" || name == "empty EOF" || name == "stream" || name == "buffer" || name == "denied" || name == "no hook"
 			status := "ok " + ref + "\n"
-			if name == "denied" || name == "no hook" || name == "conflict" {
+			if localDenial || name == "denied" || name == "no hook" || name == "conflict" {
 				status = "ng " + ref + " denied\n"
 			}
 			runner := func(ctx context.Context, q native.CGI, _ *filepipe.Endpoint, l adapter.Launch, lim native.LaunchLimits, in, out *os.File, gate *receive.Gate) error {
@@ -87,7 +94,11 @@ func TestNativePushHTTP(t *testing.T) {
 				return e
 			}
 			s, w, _, st := setup(t, func(ctx context.Context, op *Operation) error {
-				return op.pushHTTP(ctx, policy{"repo"}, testNativePool(), group, limits, runner)
+				var p RepositoryPolicy = policy{"repo"}
+				if localDenial {
+					p = denyUpdates{policy{"repo"}}
+				}
+				return op.pushHTTP(ctx, p, testNativePool(), group, limits, runner)
 			})
 			st.HttpRequest.Path = "/space/repo.git/git-receive-pack"
 			st.HttpRequest.Headers = map[string]*pb.HeaderValues{"Content-Type": {Values: []string{"application/x-git-receive-pack-request"}}}
@@ -124,7 +135,22 @@ func TestNativePushHTTP(t *testing.T) {
 				if q.GetPublishRefs().GetSource() != "proc_receive" || q.MutSeq != 1 {
 					t.Fatal(q)
 				}
-				w.reply(&pb.FsResponse{ReqSeq: q.ReqSeq, MutSeq: q.MutSeq, RefStatuses: []*pb.RefPublishStatus{{RefName: ref, Ok: name != "denied", CommittedOid: next}}})
+				resp := &pb.FsResponse{ReqSeq: q.ReqSeq, MutSeq: q.MutSeq}
+				updates := q.GetPublishRefs().Updates
+				if localDenial {
+					if len(updates) != 0 {
+						t.Fatal(q)
+					}
+					if name == "policy unknown" {
+						resp.ErrorCode = "ERR_COMMIT_UNKNOWN"
+					}
+				} else {
+					if len(updates) != 1 || !updates[0].AllowNonFf {
+						t.Fatal(q)
+					}
+					resp.RefStatuses = []*pb.RefPublishStatus{{RefName: ref, Ok: name != "denied", CommittedOid: next}}
+				}
+				w.reply(resp)
 			}
 			e := <-done
 			if cancelBody && (grpcstatus.Code(e) != codes.Aborted || w.ctx.Err() != nil) {

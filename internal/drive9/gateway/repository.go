@@ -21,6 +21,7 @@ import (
 )
 
 type repository struct {
+	refs     func(context.Context, string, []receive.Update) (map[receive.Update]RefDecision, error)
 	ctx      context.Context
 	cancel   context.CancelFunc
 	m        *mux
@@ -121,6 +122,13 @@ func (r *repository) Close() error {
 }
 
 func (r *repository) Call(ctx context.Context, in *pb.FsRequest) (*pb.FsResponse, error) {
+	if _, ok := in.GetOp().(*pb.FsRequest_PublishRefs); ok {
+		return nil, ErrProtocol
+	}
+	return r.call(ctx, in)
+}
+
+func (r *repository) call(ctx context.Context, in *pb.FsRequest) (*pb.FsResponse, error) {
 	if in == nil || in.Op == nil || !validPayload(in) || in.ReqSeq != 0 || in.MutSeq != 0 || in.Slot != 0 {
 		return nil, ErrProtocol
 	}
@@ -213,23 +221,38 @@ func (r *repository) PublishRef(ctx context.Context, ref string, old, next plumb
 }
 
 func (r *repository) publish(ctx context.Context, i receive.Intent, source string) (map[string]bool, error) {
-	op := &pb.FsPublishRefsOp{Source: source, Atomic: i.Atomic, HasPushOptions: i.PushOptions}
-	for _, o := range i.Options {
-		op.PushOptions = append(op.PushOptions, []byte(o))
+	op, e := r.planRefs(ctx, i, source)
+	if e != nil {
+		return nil, e
 	}
-	for _, u := range i.Updates {
-		op.Updates = append(op.Updates, &pb.RefMutation{RefName: u.Ref, OldOid: u.Old, NewOid: u.New})
-	}
-	res, e := r.Call(ctx, &pb.FsRequest{Op: &pb.FsRequest_PublishRefs{PublishRefs: op}})
-	if e != nil || res.Errno != 0 || res.ErrorCode != "" || len(res.RefStatuses) != len(i.Updates) {
+	// An empty publication requests cleanup of already installed objects.
+	res, e := r.call(ctx, &pb.FsRequest{Op: &pb.FsRequest_PublishRefs{PublishRefs: op}})
+	if e != nil || res == nil || res.Errno != 0 || res.ErrorCode != "" || (res.Outcome != pb.OperationOutcome_OPERATION_OUTCOME_UNSPECIFIED && res.Outcome != pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED) || len(res.RefStatuses) != len(op.Updates) {
 		r.m.cancel(receive.ErrUnknown)
 		return nil, errors.Join(receive.ErrUnknown, e)
 	}
-	statuses, err := validateRefs(i, res.RefStatuses)
+	if len(op.Updates) == 0 {
+		denied := make(map[string]bool, len(i.Updates))
+		for _, u := range i.Updates {
+			denied[u.Ref] = false
+		}
+		return denied, nil
+	}
+	sent := receive.Intent{Atomic: i.Atomic}
+	for _, u := range op.Updates {
+		sent.Updates = append(sent.Updates, receive.Update{Ref: u.RefName, Old: u.OldOid, New: u.NewOid})
+	}
+	statuses, err := validateRefs(sent, res.RefStatuses)
 	if err != nil {
 		r.m.cancel(err)
+		return nil, err
 	}
-	return statuses, err
+	for _, u := range i.Updates {
+		if _, ok := statuses[u.Ref]; !ok {
+			statuses[u.Ref] = false
+		}
+	}
+	return statuses, nil
 }
 
 func validateRefs(i receive.Intent, refs []*pb.RefPublishStatus) (map[string]bool, error) {

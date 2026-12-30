@@ -26,7 +26,7 @@ func (s *Server) Recover(ctx context.Context, source RecoverySource, client pb.D
 		return nil, receive.ErrUnknown
 	}
 	req, i, e := source.PendingPublication(ctx)
-	if e != nil || !parentID(req.GetOpId()) || len(i.Updates) == 0 || len(i.Updates) > 4096 {
+	if e != nil || !parentID(req.GetOpId()) || len(i.Updates) > 4096 {
 		return nil, receive.ErrUnknown
 	}
 	result, e := s.queryResult(ctx, req, client)
@@ -35,6 +35,9 @@ func (s *Server) Recover(ctx context.Context, source RecoverySource, client pb.D
 	}
 	switch result.Outcome {
 	case pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED:
+		if len(i.Updates) == 0 {
+			return nil, receive.ErrUnknown
+		}
 		return validateRefs(i, result.RefStatuses)
 	case pb.OperationOutcome_OPERATION_OUTCOME_ABORTED:
 		if len(result.RefStatuses) == 0 {

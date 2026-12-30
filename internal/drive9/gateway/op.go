@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/receive"
 	"github.com/ngaut/agent-git-service/internal/gitstore"
 	"golang.org/x/net/http/httpguts"
 	"google.golang.org/protobuf/proto"
@@ -108,6 +109,13 @@ func (op *Operation) bindResolved(ctx context.Context, policy RepositoryPolicy, 
 		}
 	}
 	repo, e := op.mux.bind(ctx, req, routeErr == nil && route.Discovery)
+	if e == nil && repo.writable {
+		if auth, ok := policy.(RefPolicy); ok {
+			repo.refs = func(c context.Context, source string, updates []receive.Update) (map[receive.Update]RefDecision, error) {
+				return auth.AuthorizeRefs(c, op.Start(), op.epoch, req.RepoId, source, updates)
+			}
+		}
+	}
 	return repo, req.Space + "/" + req.RepoName, e
 }
 

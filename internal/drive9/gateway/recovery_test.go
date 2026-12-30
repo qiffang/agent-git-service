@@ -156,3 +156,33 @@ func TestRecoverCreation(t *testing.T) {
 		})
 	}
 }
+
+type emptyPublication struct{ *recoveryFixture }
+
+func (f emptyPublication) PendingPublication(ctx context.Context) (*pb.QueryOperationResultRequest, receive.Intent, error) {
+	q, _, err := f.recoveryFixture.PendingPublication(ctx)
+	return q, receive.Intent{}, err
+}
+func TestEmptyPublicationRecovery(t *testing.T) {
+	for _, tc := range []string{"abort", "statuses", "commit", "unknown", "failed"} {
+		t.Run(tc, func(t *testing.T) {
+			s, _, _, _ := setup(t, func(context.Context, *Operation) error { return nil })
+			r := &pb.QueryOperationResultResponse{Outcome: pb.OperationOutcome_OPERATION_OUTCOME_ABORTED}
+			switch tc {
+			case "statuses":
+				r.RefStatuses = []*pb.RefPublishStatus{{RefName: "refs/heads/x"}}
+			case "commit":
+				r.Outcome = pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED
+			case "unknown":
+				r.Outcome = pb.OperationOutcome_OPERATION_OUTCOME_UNKNOWN
+			case "failed":
+				r.ErrorCode = "failed"
+			}
+			f := &recoveryFixture{t: t, out: r}
+			got, err := s.Recover(t.Context(), emptyPublication{f}, f)
+			if got != nil || f.calls != 1 || (tc == "abort" && err != nil) || (tc != "abort" && !errors.Is(err, receive.ErrUnknown)) {
+				t.Fatal(got, err, f.calls)
+			}
+		})
+	}
+}

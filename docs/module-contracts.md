@@ -414,6 +414,26 @@ statuses permits marking the same reservation ready. On confirmed abort,
 retain the ID for a new authorized attempt. Keep the reservation pending
 on any ambiguity. This lookup never mutates metadata or retries BindRepo.
 
+### Reference authorization
+
+Only the trusted Go publisher can submit PublishRefs. The private file
+channel and ordinary repository calls cannot set AllowNonFf. Require a
+RefPolicy for Smart HTTP startup. Recheck the scope, epoch, ready repo ID
+and write grant before and after the policy lookup. Limit that lookup to
+two seconds. The policy must evaluate membership, pending denials, branch
+and tag protection, lock rules and approvals for each exact old/new/ref
+tuple. Return an explicit decision per tuple. Missing decisions, faults
+and cancellation abort the operation.
+
+Keep permitted updates in hook order. Only explicit force/delete approval
+may set AllowNonFf. On a complete denial or any atomic denial send one
+empty PublishRefs with the original source, atomic flag and push options.
+Require an error-free reply with zero statuses before returning all ng.
+Merge local denials only after validating every submitted status. A lost
+reply remains unknown. Across streams only an empty ABORTED result confirms
+no publication for this empty request. This result alone does not prove
+object cleanup. The server owns durable cleanup of installed objects.
+
 ### First owner push discovery
 
 On Linux, metadb.Authority.SmartEndpoints constructs the private gRPC

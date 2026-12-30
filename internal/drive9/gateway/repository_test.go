@@ -506,3 +506,14 @@ func TestNativeFilesBinding(t *testing.T) {
 		})
 	}
 }
+
+func (policy) AuthorizeRefs(_ context.Context, _ *pb.SessionStart, _ uint64, _, _ string, updates []receive.Update) (map[receive.Update]RefDecision, error) {
+	d := map[receive.Update]RefDecision{}
+	for _, u := range updates {
+		d[u] = RequireFastForward
+		if u.New == strings.Repeat("0", 40) {
+			d[u] = PermitForceOrDelete
+		}
+	}
+	return d, nil
+}
