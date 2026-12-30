@@ -110,4 +110,44 @@ func main() {
 	require(next().GetFinish().GetCompleted())
 	_, e = stream.Recv()
 	require(e == io.EOF)
+	checkUpload(ctx, client, start.Scope, start.Limits)
+}
+
+func checkUpload(ctx context.Context, client git.AGSGatewayClient, scope *pb.WorkspaceScope, limits *pb.SessionLimits) {
+	id := strings.Repeat("c", 64)
+	binding, e := git.FormatSessionBinding(id, "t", "ws", 1)
+	check(e)
+	signed, e := git.AttachOutgoingAGSMetadata(ctx, "interop-test-only", binding)
+	check(e)
+	stream, e := client.Handle(signed)
+	check(e)
+	next := func() *pb.AGSFrame { f, e := stream.Recv(); check(e); return f }
+	start := &pb.SessionStart{ProtocolVersion: 1, SessionId: id, OpId: "upload", Scope: scope, Limits: limits, Principal: &pb.VerifiedPrincipal{SubjectType: "workspace_owner", SubjectId: "drive9_owner:ws", Space: "space"}}
+	start.Principal.AllowedActions = []string{"read"}
+	start.Principal.WorkspaceReadOnly = true
+	start.HttpRequest = &pb.HttpRequestMeta{Method: "POST", Path: "/space/repo.git/git-upload-pack", ContentLength: -1, HasBody: true, Headers: map[string]*pb.HeaderValues{
+		"Content-Type": {Values: []string{"application/x-git-upload-pack-request"}},
+		"Git-Protocol": {Values: []string{"version=2"}},
+	}}
+	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_Start{Start: start}}))
+	require(next().GetStarted().GetMetaAuthEpoch() == 9)
+	require(next().GetHttpBodyCredit().GetChunks() > 0)
+	b := next().GetBindRepo()
+	require(b.GetRepoId() == "2" && b.Slot == pb.RepoSlot_REPO_SLOT_PRIMARY && b.Mode == pb.AccessMode_ACCESS_MODE_READ_ONLY && !b.CreateIfMissing && b.OpId == "upload")
+	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_BindRepoResponse{BindRepoResponse: &pb.BindRepoResponse{ReqSeq: b.ReqSeq, Slot: b.Slot, ReadSnapshotGen: 1, RootAttr: &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_DIR, LocalNodeId: "root"}}}}))
+	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_HttpBody{HttpBody: &pb.HttpBodyChunk{Data: []byte("0014command=ls-refs\n00010000"), Eof: true}}}))
+	head := next().GetHttpResponseHead()
+	require(head.GetStatusCode() == 200 && head.Headers["Content-Type"].Values[0] == "application/x-git-upload-pack-result")
+	var result strings.Builder
+	for {
+		ch := next().GetHttpResponseChunk()
+		require(ch != nil && result.Len()+len(ch.Data) <= 4)
+		result.Write(ch.Data)
+		if ch.Eof {
+			break
+		}
+	}
+	require(result.String() == "0000" && next().GetFinish().GetCompleted())
+	_, e = stream.Recv()
+	require(e == io.EOF)
 }

@@ -8,10 +8,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/ngaut/agent-git-service/internal/drive9/adapter"
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
+	"github.com/ngaut/agent-git-service/internal/drive9/native"
 	"google.golang.org/grpc"
 )
 
@@ -53,10 +57,17 @@ func TestDrive9Peer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dir := t.TempDir()
+	if out, e := exec.Command("git", "init", "--bare", filepath.Join(dir, "repo.git")).CombinedOutput(); e != nil {
+		t.Fatal(e, string(out))
+	}
 	a := new(auth)
 	s, err := New("interop-test-only", a, func(ctx context.Context, op *Operation) error {
 		if op.start.HttpRequest.Method == "GET" {
 			return checkDiscoveryFiles(ctx, op)
+		}
+		if op.start.HttpRequest.Path == "/space/repo.git/git-upload-pack" {
+			return checkPeerUpload(ctx, op, dir)
 		}
 		p, e := op.Push(ctx, policy{"repo"})
 		if e != nil {
@@ -93,7 +104,7 @@ func TestDrive9Peer(t *testing.T) {
 	if b, e := cmd.CombinedOutput(); e != nil {
 		t.Fatalf("%v: %s", e, b)
 	}
-	if a.admitted.Load() != 2 {
+	if a.admitted.Load() != 3 {
 		t.Fatal("unexpected admission count")
 	}
 }
@@ -116,4 +127,29 @@ func TestFirstDiscoveryIsReadOnlyAfterBind(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+}
+
+type peerReadPolicy struct{}
+
+func (peerReadPolicy) ResolveRepository(_ context.Context, _ *pb.SessionStart, _ uint64, slot pb.RepoSlot) (*pb.BindRepoRequest, error) {
+	return &pb.BindRepoRequest{Slot: slot, Space: "space", RepoId: "2", RepoName: "repo", Mode: pb.AccessMode_ACCESS_MODE_READ_ONLY}, nil
+}
+
+// Use real Git but substitute a temporary empty bare repository for FUSE.
+func checkPeerUpload(ctx context.Context, op *Operation, dir string) error {
+	r, _, err := op.bind(ctx, peerReadPolicy{}, pb.RepoSlot_REPO_SLOT_PRIMARY)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return op.readHTTP(ctx, native.NewPool(), readGroup{}, ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 4096}, func(c context.Context, q native.CGI, _ *filepipe.Endpoint, l adapter.Launch, _ uint64, in, out *os.File) error {
+		if q.Protocol != "version=2" || q.Receive || q.Discovery || l.Writable != 0 {
+			return ErrProtocol
+		}
+		cmd := exec.CommandContext(c, "git", "http-backend")
+		cmd.Env = q.Environment()
+		cmd.Env[slices.Index(cmd.Env, "GIT_PROJECT_ROOT=/")] = "GIT_PROJECT_ROOT=" + dir
+		cmd.Stdin, cmd.Stdout = in, out
+		return cmd.Run()
+	})
 }
