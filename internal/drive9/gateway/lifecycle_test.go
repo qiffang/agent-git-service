@@ -191,3 +191,36 @@ func TestRejectEpoch(t *testing.T) {
 		t.Fatal("zero epoch")
 	}
 }
+
+func TestSourceBeforePrimary(t *testing.T) {
+	s, w, _, _ := setup(t, func(ctx context.Context, op *Operation) error {
+		for _, slot := range []pb.RepoSlot{2, 1} {
+			session, e := op.Repository(ctx, ordered{"a"}, slot)
+			if e != nil {
+				return e
+			}
+			defer session.Close()
+		}
+		if e := op.Respond(200, nil); e != nil {
+			return e
+		}
+		return op.WriteBody(nil, true)
+	})
+	done := run(s, w)
+	for j, id := range []string{"a", "repo-id"} {
+		q := w.next(t).GetBindRepo()
+		if q.GetRepoId() != id || q.Slot != pb.RepoSlot(2-j) || q.ReqSeq != uint64(j+1) {
+			t.Fatal(q)
+		}
+		res := &pb.BindRepoResponse{ReqSeq: q.ReqSeq, Slot: q.Slot, RootAttr: &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_DIR, LocalNodeId: id}}
+		if j == 0 {
+			res.ReadSnapshotGen = 1
+		} else {
+			res.WriteGeneration = 1
+		}
+		w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_BindRepoResponse{BindRepoResponse: res}}
+	}
+	if e := <-done; e != nil {
+		t.Fatal(e)
+	}
+}

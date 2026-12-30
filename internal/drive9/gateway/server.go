@@ -136,6 +136,9 @@ func (s *Server) Handle(w pb.AGSGateway_HandleServer) error {
 	if !s.authenticated(w.Context(), binding) {
 		return reject(403)
 	}
+	if _, err := ForegroundSubject(start); err != nil {
+		return reject(403)
+	}
 	deadline := time.UnixMilli(start.Limits.DeadlineUnixMs)
 	if !deadline.After(time.Now()) {
 		return reject(408)

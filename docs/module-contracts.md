@@ -262,3 +262,12 @@ and internal timeouts yield 503 during admission. Parent cancellation stops
 the RPC. Bind distinct repository IDs in ascending byte order. Closing a
 session with an in-flight request aborts the transport. SessionFinish requires
 all bound repositories closed, no dirty handles and no unresolved writes.
+
+ForegroundSubject derives the exact mapping key from the verified workspace
+and principal type plus the canonical QueryEscape(issuer) and QueryEscape(id)
+joined by a colon. A ticket retains the parent identity and its own action
+and repository limits. A new MCP OAuth family needs its own explicit mapping.
+Only a workspace_owner matching that FS may be considered for first-owner
+initialization. Maintenance principals cannot enter through Handle.
+Parsing a key grants no rights. Authority must check mapping, membership,
+generation, current policy and revocation independently.

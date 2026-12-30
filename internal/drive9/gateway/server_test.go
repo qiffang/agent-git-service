@@ -91,7 +91,7 @@ func setup(t *testing.T, h Handler) (*Server, *wire, *auth, *pb.SessionStart) {
 	t.Cleanup(cancel)
 	id := strings.Repeat("a", 64)
 	w := &wire{ctx: signed(ctx, s, id+"|t|ws|1"), in: make(chan *pb.ServerFrame, 16), out: make(chan *pb.AGSFrame, 16)}
-	start := &pb.SessionStart{ProtocolVersion: 1, SessionId: id, OpId: "o", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 1, DataAuthEpoch: 2}, Principal: &pb.VerifiedPrincipal{SubjectType: "oauth", SubjectId: "user", Space: "space", AllowedActions: []string{"read", "write"}}, Limits: &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli(), MaxFrameBytes: 4, MaxInflightOps: 8, MaxPushBytes: 32}, HttpRequest: &pb.HttpRequestMeta{Method: "POST", Path: "/x", HasBody: true, ContentLength: 4}}
+	start := &pb.SessionStart{ProtocolVersion: 1, SessionId: id, OpId: "o", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 1, DataAuthEpoch: 2}, Principal: &pb.VerifiedPrincipal{SubjectType: "external_subject", SubjectId: "tidbcloud_iam:user", Space: "space", AllowedActions: []string{"read", "write"}}, Limits: &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli(), MaxFrameBytes: 4, MaxInflightOps: 8, MaxPushBytes: 32}, HttpRequest: &pb.HttpRequestMeta{Method: "POST", Path: "/x", HasBody: true, ContentLength: 4}}
 	w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_Start{Start: start}}
 	return s, w, a, start
 }
