@@ -244,6 +244,9 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 		} else {
 			e = tx.QueryRowContext(ctx, mapping, k.tenant, k.fs, sub.Type, sub.ID, v.generation).Scan(&user)
 			if errors.Is(e, sql.ErrNoRows) {
+				if sub.Type == "workspace_owner" {
+					return verifyOwner(ctx, tx, k, start.Principal.Space, 0, v.generation)
+				}
 				return gateway.ErrDenied
 			}
 			if e != nil {

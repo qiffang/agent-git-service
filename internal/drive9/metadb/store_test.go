@@ -341,6 +341,37 @@ func TestGuard(t *testing.T) {
 		if _, e := tx.QueryContext(ctx, moveMarker, 2, "t", "ws", 3); !errors.Is(e, errScope) {
 			t.Fatal(e)
 		}
+		for _, test := range []struct {
+			sql    string
+			read   bool
+			offset int
+			args   []any
+		}{
+			{ownerSpace, true, 0, []any{"t", "ws", "gs1"}},
+			{lockOwner, true, 0, []any{"t", "ws", "gs1"}},
+			{insertOwner, false, 0, []any{"t", "ws", "gs1", 3, 9, true}},
+			{insertSubject, false, 0, []any{"t", "ws", "workspace_owner", "drive9_owner:ws", 9, 3}},
+			{incrementUser, false, 1, []any{10, "t", "ws", "user", 9}},
+		} {
+			for i := -1; i < 2; i++ {
+				args := append([]any(nil), test.args...)
+				read := test.read
+				if i < 0 {
+					read = !read
+				} else {
+					args[test.offset+i] = "wrong"
+				}
+				var err error
+				if read {
+					_, err = tx.QueryContext(ctx, test.sql, args...)
+				} else {
+					_, err = tx.ExecContext(ctx, test.sql, args...)
+				}
+				if !errors.Is(err, errScope) {
+					t.Fatal(test.sql, i, err)
+				}
+			}
+		}
 		if f.queries != 1 || f.execs != 0 {
 			t.Fatal("rejected bindings reached driver")
 		}

@@ -16,9 +16,9 @@ import (
 )
 
 type ownerRows struct {
-	epoch, next, user, owner int64
-	enabled                  bool
-	session                  string
+	epoch, next, user, owner, genOffset int64
+	enabled                             bool
+	session                             string
 }
 
 func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) {
@@ -33,7 +33,7 @@ func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) 
 		if a[2].Value != "gs1" {
 			f.t.Fatal("space")
 		}
-		return &row{data: []driver.Value{d.owner, d.enabled, int64(3)}, done: d.owner == 0}, nil
+		return &row{data: []driver.Value{d.owner, d.enabled, 3 + d.genOffset}, done: d.owner == 0}, nil
 	case mapping:
 		if a[2].Value != "workspace_owner" || a[3].Value != "drive9_owner:ws" {
 			f.t.Fatal("subject")
@@ -91,10 +91,14 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 type enrollmentPolicy struct {
 	*fake
 	calls int
+	peer  *ownerRows
 }
 
 func (p *enrollmentPolicy) AuthorizeEnrollment(_ context.Context, s *pb.SessionStart, r gateway.SmartRequest, epoch uint64) error {
 	p.calls++
+	if p.peer != nil {
+		*p.owner = *p.peer
+	}
 	if p.commits != 1 || epoch != 7 || r.Repo != "demo" || r.Space != "gs1" || !r.Discovery || !r.Receive {
 		p.t.Fatal("wrong preflight")
 	}
@@ -183,9 +187,70 @@ func TestOwnerEnrollmentRefusals(t *testing.T) {
 			if name == "revoke" {
 				before.epoch++
 			}
-			if epoch, e := a.Admit(t.Context(), r); e == nil || epoch != 0 || *d != before || f.checks != 0 {
+			denied := false
+			switch name {
+			case "deny", "revoke", "clone", "mismatch", "disabled", "replay", "no policy":
+				denied = true
+			}
+			if epoch, e := a.Admit(t.Context(), r); e == nil || errors.Is(e, gateway.ErrDenied) != denied || epoch != 0 || *d != before || f.checks != 0 {
 				t.Fatal(epoch, e, d)
 			}
 		})
+	}
+}
+
+func TestOwnerBindingIntegrity(t *testing.T) {
+	for _, phase := range []string{"existing", "peer", "check"} {
+		for _, defect := range []string{"orphan", "invalid owner", "invalid user", "generation", "drift", "counter", "disabled"} {
+			if defect == "counter" && phase != "peer" {
+				continue
+			} // Only allocation reads the sequence.
+			t.Run(phase+"/"+defect, func(t *testing.T) {
+				s, f := fixture(t, "")
+				f.owner = &ownerRows{epoch: 7, next: 9}
+				p := &enrollmentPolicy{fake: f}
+				a, _ := s.WithPolicy(p)
+				r := ownerStart()
+				row := ownerRows{epoch: 7, next: 10, user: 9, owner: 9, enabled: true}
+				want := errState
+				switch defect {
+				case "orphan":
+					row.user = 0
+				case "invalid owner":
+					row.owner = -1
+				case "invalid user":
+					row.user = -1
+				case "generation":
+					row.genOffset = 1
+				case "drift":
+					row.owner = 8
+				case "counter":
+					row.next = 9
+				case "disabled":
+					row.enabled = false
+					want = gateway.ErrDenied
+				}
+				if phase == "check" {
+					if _, err := a.Admit(t.Context(), r); err != nil {
+						t.Fatal(err)
+					}
+					row.session = r.SessionId
+				}
+				if phase == "peer" {
+					p.peer = &row
+				} else {
+					*f.owner = row
+				}
+				var err error
+				if phase == "check" {
+					err = a.Check(t.Context(), r, 7)
+				} else {
+					_, err = a.Admit(t.Context(), r)
+				}
+				if !errors.Is(err, want) || *f.owner != row {
+					t.Fatal(err, want, *f.owner)
+				}
+			})
+		}
 	}
 }

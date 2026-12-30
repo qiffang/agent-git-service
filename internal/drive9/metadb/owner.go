@@ -47,7 +47,10 @@ func (a *Authority) enrollment(ctx context.Context, k scope, start *pb.SessionSt
 		if e != nil {
 			return e
 		}
-		if id <= 0 || !enabled || gen != v.generation {
+		if id <= 0 || gen != v.generation {
+			return errState
+		}
+		if !enabled {
 			return gateway.ErrDenied
 		}
 		epoch = 0 // Existing spaces follow ordinary admission without allocating IDs.
@@ -82,7 +85,10 @@ func reserveOwner(ctx context.Context, tx *sql.Tx, k scope, sub gateway.Subject,
 	var enabled bool
 	e = tx.QueryRowContext(ctx, lockOwner, k.tenant, k.fs, space).Scan(&existing, &enabled, &priorGen)
 	if e == nil {
-		if create || user <= 0 || user >= next || user != existing || !enabled || priorGen != gen {
+		if create || user <= 0 || user >= next || user != existing || priorGen != gen {
+			return 0, false, errState
+		}
+		if !enabled {
 			return 0, false, gateway.ErrDenied
 		}
 		return user, false, nil
@@ -108,8 +114,22 @@ func verifyOwner(ctx context.Context, tx *sql.Tx, k scope, space string, user, g
 	var existing, priorGen int64
 	var enabled bool
 	e := tx.QueryRowContext(ctx, ownerSpace, k.tenant, k.fs, space).Scan(&existing, &enabled, &priorGen)
-	if errors.Is(e, sql.ErrNoRows) || e == nil && (!enabled || existing != user || priorGen != gen) {
+	if errors.Is(e, sql.ErrNoRows) {
 		return gateway.ErrDenied
 	}
-	return e
+	if e != nil {
+		return e
+	}
+	if existing <= 0 || priorGen != gen {
+		return errState
+	}
+	if !enabled {
+		return gateway.ErrDenied
+	}
+	// A zero user means no subject mapping was found. An active space
+	// must always have its corresponding mapping.
+	if existing != user {
+		return errState
+	}
+	return nil
 }
