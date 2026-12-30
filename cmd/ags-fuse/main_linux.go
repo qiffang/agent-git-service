@@ -11,11 +11,15 @@ import (
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
 	"github.com/ngaut/agent-git-service/internal/drive9/adapter"
+	"github.com/ngaut/agent-git-service/internal/drive9/fdlimit"
 	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
 	"golang.org/x/sys/unix"
 )
 
 func main() {
+	if fdlimit.Apply(os.Args[1:]) != nil {
+		os.Exit(1)
+	}
 	if run() != nil {
 		os.Exit(1)
 	}

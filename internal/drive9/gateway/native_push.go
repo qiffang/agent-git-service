@@ -12,7 +12,7 @@ import (
 	"github.com/ngaut/agent-git-service/internal/drive9/receive"
 )
 
-type pushRunner func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, uint64, *os.File, *os.File, *receive.Gate) error
+type pushRunner func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, native.LaunchLimits, *os.File, *os.File, *receive.Gate) error
 
 // bufferCGI reads at most one byte beyond the limit to detect overflow.
 func bufferCGI(dst *bytes.Buffer, src io.Reader, limit int64) error {
@@ -70,7 +70,7 @@ func (op *Operation) pushHTTP(ctx context.Context, policy RepositoryPolicy, pool
 		return op.pipeCGI(active, body, delivered, func(src io.Reader) error {
 			return bufferCGI(&report, src, pushReportBytes)
 		}, func(c context.Context, in, out *os.File) error {
-			return run(c, req, ep, l, limits.TmpBytes, in, out, push.trusted)
+			return run(c, req, ep, l, native.LaunchLimits{TmpBytes: limits.TmpBytes, FileDescriptors: pool.Reservation().FileDescriptors}, in, out, push.trusted)
 		})
 	})
 	if err != nil {

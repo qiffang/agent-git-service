@@ -522,6 +522,15 @@ writes exactly one configuration, closes the writer, and accepts only the
 matching 32-byte response followed by EOF. Both pipes close on failure or
 cancellation. The parent must independently track the file channel and child.
 
+Linux ags-init and ags-fuse each require one canonical decimal argument
+from the launcher, the reserved descriptor count. Both helpers lower soft
+and hard RLIMIT_NOFILE to at most that value before processing configuration
+or signaling readiness. The writable protocol uses FD 9, so values below
+10 are invalid. The unbounded sentinel is invalid. A stricter current
+limit wins. Git inherits this ceiling. This limits new descriptor numbers
+per process. It does not close existing descriptors or enforce an aggregate
+group quota. Deploy the launcher and both helpers from the same build.
+
 Linux native.StartAdapter consumes an already mounted device descriptor.
 The caller supplies a deadline covering the operation. The child receives
 the device, a private Unix socket and two pipes, an empty environment and

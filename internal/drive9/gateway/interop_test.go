@@ -155,7 +155,7 @@ func checkPeerUpload(ctx context.Context, op *Operation, dir string) error {
 		return err
 	}
 	defer r.Close()
-	return op.readHTTP(ctx, testNativePool(), readGroup{}, ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 4096}, func(c context.Context, q native.CGI, _ *filepipe.Endpoint, l adapter.Launch, _ uint64, in, out *os.File) error {
+	return op.readHTTP(ctx, testNativePool(), readGroup{}, ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 4096}, func(c context.Context, q native.CGI, _ *filepipe.Endpoint, l adapter.Launch, _ native.LaunchLimits, in, out *os.File) error {
 		if q.Protocol != "version=2" || q.Receive || q.Discovery || l.Writable != 0 {
 			return ErrProtocol
 		}
@@ -205,7 +205,7 @@ func peerPack(t *testing.T, dir string) (string, string, string) {
 // Use a temporary bare repository and connect the compiled hook directly
 // to the gateway gate. The Linux init relay is exercised separately.
 func peerPush(dir, socket string) pushRunner {
-	return func(ctx context.Context, q native.CGI, _ *filepipe.Endpoint, l adapter.Launch, _ uint64, in, out *os.File, gate *receive.Gate) error {
+	return func(ctx context.Context, q native.CGI, _ *filepipe.Endpoint, l adapter.Launch, _ native.LaunchLimits, in, out *os.File, gate *receive.Gate) error {
 		if !q.Receive || q.Discovery || l.Writable != 1 {
 			return ErrProtocol
 		}

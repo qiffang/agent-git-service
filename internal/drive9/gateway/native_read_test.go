@@ -70,10 +70,10 @@ func TestNativeReadHTTP(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()
 			called := false
-			err := op.readHTTP(ctx, testNativePool(), group, ReadLimits{UID: 1001, GID: 1002, IDBytes: 8192, TmpBytes: 1 << 20, BodyBytes: 4}, func(_ context.Context, req native.CGI, ep *filepipe.Endpoint, l adapter.Launch, tmp uint64, in, out *os.File) error {
+			err := op.readHTTP(ctx, testNativePool(), group, ReadLimits{UID: 1001, GID: 1002, IDBytes: 8192, TmpBytes: 1 << 20, BodyBytes: 4}, func(_ context.Context, req native.CGI, ep *filepipe.Endpoint, l adapter.Launch, lim native.LaunchLimits, in, out *os.File) error {
 				called = true
 				data, e := io.ReadAll(in)
-				if e != nil || string(data) != want || req.Length != int64(len(want)) || req.Discovery != (want == "") || req.Receive != req.Discovery || ep == nil || l.Writable != 0 || tmp != 1<<20 {
+				if e != nil || string(data) != want || req.Length != int64(len(want)) || req.Discovery != (want == "") || req.Receive != req.Discovery || ep == nil || l.Writable != 0 || lim.TmpBytes != 1<<20 || lim.FileDescriptors != 128 {
 					t.Error("invalid launch", req, string(data), e)
 				}
 				if name == "bad CGI" {
@@ -165,7 +165,7 @@ func TestBusyPushBeforeBind(t *testing.T) {
 		}
 	}
 	s, w, _, st := setup(t, func(c context.Context, op *Operation) error {
-		return op.pushHTTP(c, policy{"repo"}, pool, readGroup{}, ReadLimits{TmpBytes: 4096, BodyBytes: 4096}, func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, uint64, *os.File, *os.File, *receive.Gate) error {
+		return op.pushHTTP(c, policy{"repo"}, pool, readGroup{}, ReadLimits{TmpBytes: 4096, BodyBytes: 4096}, func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, native.LaunchLimits, *os.File, *os.File, *receive.Gate) error {
 			t.Error("started")
 			return ErrProtocol
 		})
@@ -247,7 +247,7 @@ func TestRejectBeforeNativeStart(t *testing.T) {
 	pool := testNativePool()
 	group := forbiddenStart{t: t}
 	limits := ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: pool.Reservation().TmpBytes + 1, BodyBytes: 4096}
-	err := op.readHTTP(t.Context(), pool, group, limits, func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, uint64, *os.File, *os.File) error {
+	err := op.readHTTP(t.Context(), pool, group, limits, func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, native.LaunchLimits, *os.File, *os.File) error {
 		return nil
 	})
 	if err != ErrProtocol {
@@ -256,7 +256,7 @@ func TestRejectBeforeNativeStart(t *testing.T) {
 	st.HttpRequest = &pb.HttpRequestMeta{Method: "POST", Path: "/gs1/demo.git/git-receive-pack", HasBody: true, ContentLength: 4096, Headers: map[string]*pb.HeaderValues{"Content-Type": {Values: []string{"application/x-git-receive-pack-request"}}}}
 	st.PushIntent = &pb.FrozenPushIntent{}
 	limits.TmpBytes = pool.Reservation().TmpBytes
-	err = op.pushHTTP(t.Context(), policy{"repo"}, pool, group, limits, func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, uint64, *os.File, *os.File, *receive.Gate) error {
+	err = op.pushHTTP(t.Context(), policy{"repo"}, pool, group, limits, func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, native.LaunchLimits, *os.File, *os.File, *receive.Gate) error {
 		return nil
 	})
 	if err != ErrProtocol || len(w.out) != 0 {

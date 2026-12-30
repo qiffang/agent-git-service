@@ -43,8 +43,8 @@ func TestNativePushHTTP(t *testing.T) {
 			if name == "denied" || name == "no hook" || name == "conflict" {
 				status = "ng " + ref + " denied\n"
 			}
-			runner := func(ctx context.Context, q native.CGI, _ *filepipe.Endpoint, l adapter.Launch, _ uint64, in, out *os.File, gate *receive.Gate) error {
-				if name == "too large" || name == "cancel buffer" || !q.Receive || q.Discovery || l.Writable != 1 {
+			runner := func(ctx context.Context, q native.CGI, _ *filepipe.Endpoint, l adapter.Launch, lim native.LaunchLimits, in, out *os.File, gate *receive.Gate) error {
+				if name == "too large" || name == "cancel buffer" || !q.Receive || q.Discovery || l.Writable != 1 || lim.FileDescriptors != 128 {
 					t.Error("invalid launch")
 					return ErrProtocol
 				}

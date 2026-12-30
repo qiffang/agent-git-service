@@ -46,7 +46,7 @@ func (l ReadLimits) fits(slot native.Resources, push bool) bool {
 	return fixed+uint64(l.BodyBytes)+1 <= slot.MemoryBytes-tmp
 }
 
-type readRunner func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, uint64, *os.File, *os.File) error
+type readRunner func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, native.LaunchLimits, *os.File, *os.File) error
 
 // readHTTP requires a live primary binding. Its owner closes the repository
 // after this call. A partial CGI response must never receive a success EOF.
@@ -81,7 +81,9 @@ func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group nati
 		if e != nil {
 			return e
 		}
-		return op.pipeCGI(active, &body, nil, op.ForwardCGI, func(c context.Context, in, out *os.File) error { return run(c, req, ep, l, limits.TmpBytes, in, out) })
+		return op.pipeCGI(active, &body, nil, op.ForwardCGI, func(c context.Context, in, out *os.File) error {
+			return run(c, req, ep, l, native.LaunchLimits{TmpBytes: limits.TmpBytes, FileDescriptors: pool.Reservation().FileDescriptors}, in, out)
+		})
 	})
 	if err != nil {
 		return op.capacityError(err)

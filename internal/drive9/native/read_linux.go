@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"strconv"
 	"syscall"
 
 	"github.com/ngaut/agent-git-service/internal/drive9/adapter"
@@ -15,13 +16,13 @@ import (
 // RunRead consumes both child pipe ends, including on setup errors.
 // The caller must reserve capacity, drain stdout concurrently, and
 // independently verify cleanup before releasing the reservation.
-func RunRead(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, tmpBytes uint64, in, out *os.File) error {
-	return runHTTP(ctx, req, files, launch, tmpBytes, in, out, nil)
+func RunRead(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, limits LaunchLimits, in, out *os.File) error {
+	return runHTTP(ctx, req, files, launch, limits, in, out, nil)
 }
 
 // RunPush requires a live Gate. Spool stdout privately until Gate.Report
 // verifies the result after successful exit and cleanup.
-func RunPush(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, tmpBytes uint64, in, out *os.File, gate *receive.Gate) error {
+func RunPush(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, limits LaunchLimits, in, out *os.File, gate *receive.Gate) error {
 	if gate == nil || !req.Receive || req.Discovery {
 		if in != nil {
 			in.Close()
@@ -31,16 +32,16 @@ func RunPush(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adap
 		}
 		return syscall.EINVAL
 	}
-	return runHTTP(ctx, req, files, launch, tmpBytes, in, out, gate)
+	return runHTTP(ctx, req, files, launch, limits, in, out, gate)
 }
-func runHTTP(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, tmpBytes uint64, in, out *os.File, gate *receive.Gate) error {
+func runHTTP(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, limits LaunchLimits, in, out *os.File, gate *receive.Gate) error {
 	if in != nil {
 		defer in.Close()
 	}
 	if out != nil {
 		defer out.Close()
 	}
-	job := httpJob{gate: gate, request: req, files: files, launch: launch, mount: mountSpec{Writable: launch.Writable, TmpBytes: tmpBytes}}
+	job := httpJob{gate: gate, request: req, files: files, launch: launch, mount: mountSpec{Writable: launch.Writable, TmpBytes: limits.TmpBytes}}
 	for name, dest := range map[string]*uint64{"pid": &job.pid, "ipc": &job.ipc, "net": &job.network, "mnt": &job.mount.ParentMountNS} {
 		id, err := namespaceID(name)
 		if err != nil {
@@ -53,8 +54,8 @@ func runHTTP(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adap
 		return err
 	}
 	return job.run(ctx, device, in, out, func(run context.Context) *exec.Cmd {
-		cmd := exec.CommandContext(run, "/usr/local/bin/ags-init")
+		cmd := exec.CommandContext(run, "/usr/local/bin/ags-init", strconv.FormatUint(limits.FileDescriptors, 10))
 		cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWNS | unix.CLONE_NEWPID | unix.CLONE_NEWNET | unix.CLONE_NEWIPC}
 		return cmd
-	}, adapterCommand(launch))
+	}, adapterCommand(launch, limits.FileDescriptors))
 }

@@ -21,6 +21,11 @@ type Resources struct {
 	MemoryBytes, Processes, FileDescriptors, TmpBytes, BytesPerSecond uint64
 }
 
+// LaunchLimits are supplied by the supervisor, never by Git clients.
+type LaunchLimits struct {
+	TmpBytes, FileDescriptors uint64
+}
+
 type Pool struct {
 	perSlot                                 Resources
 	capacity                                int

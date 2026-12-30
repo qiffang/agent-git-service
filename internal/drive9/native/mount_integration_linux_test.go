@@ -135,7 +135,7 @@ func TestPrivateKernelMount(t *testing.T) {
 				t.Fatal(err)
 			}
 			l := adapter.Launch{UID: spec.UID, GID: spec.GID, Frame: 4096, IDBytes: 4096, Writable: rw, Ticket: ticket}
-			p, err := StartAdapter(ctx, device, ep, l)
+			p, err := StartAdapter(ctx, device, ep, l, 128)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -335,9 +335,13 @@ func TestPrivateHTTP(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				go func() { done <- RunPush(ctx, tc.req, ep, launch, 8<<20, input, output, gate) }()
+				go func() {
+					done <- RunPush(ctx, tc.req, ep, launch, LaunchLimits{TmpBytes: 8 << 20, FileDescriptors: 128}, input, output, gate)
+				}()
 			} else {
-				go func() { done <- RunRead(ctx, tc.req, ep, launch, 8<<20, input, output) }()
+				go func() {
+					done <- RunRead(ctx, tc.req, ep, launch, LaunchLimits{TmpBytes: 8 << 20, FileDescriptors: 128}, input, output)
+				}()
 			}
 			stop := context.AfterFunc(ctx, func() { r.Close() })
 			defer stop()
