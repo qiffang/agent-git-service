@@ -710,10 +710,12 @@ Verify requires ENOENT there, retrying a present directory every 50 ms
 for up to 30 seconds. A lost readiness record after init starts, missing
 initial observation, lookup error or close error prevents slot release.
 The base group must still verify mount cleanup and other open resources.
-TestPrivateHTTP uses the low-level runner when AGS_TEST_CGROUP_PARENT
-is absent. With an exclusively delegated parent, the same read and push
-cases require Pool.Supervise, check both helper PIDs and a third process
-in cgroup.procs during HEAD reads, exclude the test parent, and verify
+The image always runs TestPrivateHTTP/direct. Without AGS_TEST_CGROUP_PARENT,
+TestPrivateHTTP/supervised and TestProcessLeaf explicitly skip. A passing
+direct run alone provides no evidence of supervised cleanup. With an
+exclusively delegated parent, the supervised subtest repeats the same read
+and push cases using Pool.Supervise. It checks both helper PIDs and a third process
+in cgroup.procs during HEAD reads, excludes the test parent, and verifies
 leaf removal and slot release. In the supervised ls-refs case the test
 alone opens the init mount namespace via /proc before configuration.
 It requires the slot and FUSE connection to remain live after child exit,

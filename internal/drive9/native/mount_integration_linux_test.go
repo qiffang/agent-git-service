@@ -291,11 +291,20 @@ func TestMountInitFixture(t *testing.T) {
 // This test goes through the production init and adapter rather than
 // TestMountInitFixture. The minimal bare repository remains simulated.
 func TestPrivateHTTP(t *testing.T) {
-	path, supervised := os.LookupEnv("AGS_TEST_CGROUP_PARENT")
-	if supervised && path == "" {
-		t.Fatal("empty cgroup parent")
-	}
-	t.Logf("cgroup supervision enabled: %t", supervised)
+	t.Run("direct", func(t *testing.T) { testPrivateHTTP(t, "") })
+	t.Run("supervised", func(t *testing.T) {
+		path, configured := os.LookupEnv("AGS_TEST_CGROUP_PARENT")
+		if !configured {
+			t.Skip("requires a dedicated cgroup v2 parent and readable fusectl")
+		}
+		if path == "" {
+			t.Fatal("empty cgroup parent")
+		}
+		testPrivateHTTP(t, path)
+	})
+}
+
+func testPrivateHTTP(t *testing.T, path string) {
 	const lsRefs = "0014command=ls-refs\n00010000"
 	u, del := deleteRequest()
 	for _, tc := range []struct {
@@ -351,7 +360,7 @@ func TestPrivateHTTP(t *testing.T) {
 				defer output.Close()
 				defer input.Close()
 				limits := LaunchLimits{TmpBytes: 8 << 20, FileDescriptors: 128}
-				if supervised {
+				if path != "" {
 					done <- supervisedHTTP(ctx, path, tc.name == "ls-refs", files, tc.req, ep, launch, limits, input, output, gate)
 					return
 				}
