@@ -294,3 +294,26 @@ isolated network path in both directions with independent protection against
 observation and modification. Do not expose this transport publicly.
 A credential_lineage identifies one grant family. Its derived tickets share
 the mapping key and revocation lifecycle. A new family requires a new mapping.
+
+### internal/drive9/metadb
+
+This package implements admission and epoch storage for pre-provisioned
+workspaces. The deployment must install the offline schema, initialize all
+16 shards and provision subject mappings before admission. A missing mapping
+denies access. Owner enrollment and the membership and action Policy remain
+separate prerequisites. No other AGS business tables use this driver yet.
+
+Use one pool per process. The driver permits only the listed prepared SQL
+inside a workspace transaction. It checks the statement shape and both
+scope arguments. Isolation and transaction mode must match READ COMMITTED
+and pessimistic locking. There are no joins, range queries or startup scans.
+All customer reads and updates specify the complete primary key. Admission
+locks one shard, reads one mapping and inserts one session. Rechecks read
+one shard, one mapping and one pinned session. A change locks 16 keys in
+order, checks one change ID and writes at most 16 updates and one receipt.
+A failed commit returns no confirmed result. Reconcile with the original
+change ID. No automatic cleanup or retry is enabled here.
+
+Scripted driver tests cover control flow only. Verify actual point plans,
+including empty keys, lock contention, lost acknowledgements and recovery
+on an isolated TiDB before deployment.

@@ -1,0 +1,241 @@
+// Package metadb scopes Drive9 metadata operations to one workspace.
+package metadb
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"strings"
+
+	"github.com/pingcap/tidb/parser"
+	"github.com/pingcap/tidb/parser/ast"
+	"github.com/pingcap/tidb/parser/opcode"
+	_ "github.com/pingcap/tidb/parser/test_driver"
+)
+
+type scope struct{ tenant, fs string }
+type scopeKey struct{}
+
+var errScope = errors.New("metadata scope rejected")
+
+// Only exact, reviewed single-table statements are admitted. All templates
+// use the first two parameters for K. The one UPDATE has two leading values.
+const (
+	isolation = "SELECT @@session.transaction_isolation, @@session.tidb_txn_mode"
+	gate      = "SELECT auth_epoch,fs_deleted,fs_generation FROM perm_gates WHERE tenant_id=? AND fs_id=? AND shard=?"
+	lockGate  = gate + " FOR UPDATE"
+	advance   = "UPDATE perm_gates SET auth_epoch=?,fs_deleted=? WHERE tenant_id=? AND fs_id=? AND shard=?"
+	change    = "SELECT auth_epoch,fs_deleted,fs_generation FROM ags_epoch_changes WHERE tenant_id=? AND fs_id=? AND change_id=?"
+	record    = "INSERT INTO ags_epoch_changes (tenant_id,fs_id,change_id,auth_epoch,fs_deleted,fs_generation) VALUES (?,?,?,?,?,?)"
+	claim     = "INSERT INTO ags_sessions (tenant_id,fs_id,session_id,fs_generation,op_id,expires_ms,user_id,auth_epoch,subject_type,subject_id) VALUES (?,?,?,?,?,?,?,?,?,?)"
+	pinned    = "SELECT user_id FROM ags_sessions WHERE tenant_id=? AND fs_id=? AND session_id=? AND fs_generation=? AND op_id=? AND auth_epoch=? AND subject_type=? AND subject_id=? AND expires_ms=?"
+	mapping   = "SELECT user_id FROM ags_subjects WHERE tenant_id=? AND fs_id=? AND subject_type=? AND subject_id=? AND fs_generation=?"
+)
+
+func keys(e ast.ExprNode) ([]string, bool) {
+	b, ok := e.(*ast.BinaryOperationExpr)
+	if !ok {
+		return nil, false
+	}
+	if b.Op == opcode.LogicAnd {
+		l, ok := keys(b.L)
+		if !ok {
+			return nil, false
+		}
+		r, ok := keys(b.R)
+		return append(l, r...), ok
+	}
+	col, ok := b.L.(*ast.ColumnNameExpr)
+	_, param := b.R.(ast.ParamMarkerExpr)
+	if b.Op != opcode.EQ || !ok || !param {
+		return nil, false
+	}
+	return []string{col.Name.Name.O}, true
+}
+
+func audit(q string) error {
+	if q == isolation {
+		return nil
+	}
+	node, err := parser.New().ParseOneStmt(q, "", "")
+	if err != nil {
+		return errScope
+	}
+	var names []string
+	var ok bool
+	switch n := node.(type) {
+	case *ast.SelectStmt:
+		names, ok = keys(n.Where)
+	case *ast.UpdateStmt:
+		if len(n.List) != 2 {
+			return errScope
+		}
+		for _, a := range n.List {
+			if a.Column.Name.O == "tenant_id" || a.Column.Name.O == "fs_id" {
+				return errScope
+			}
+			if _, param := a.Expr.(ast.ParamMarkerExpr); !param {
+				return errScope
+			}
+		}
+		names, ok = keys(n.Where)
+	case *ast.InsertStmt:
+		if len(n.Lists) != 1 || len(n.OnDuplicate) != 0 || len(n.Lists[0]) != len(n.Columns) {
+			return errScope
+		}
+		for j, c := range n.Columns {
+			if _, param := n.Lists[0][j].(ast.ParamMarkerExpr); !param {
+				return errScope
+			}
+			names = append(names, c.Name.O)
+		}
+		ok = true
+	}
+	if !ok || len(names) < 2 || names[0] != "tenant_id" || names[1] != "fs_id" {
+		return errScope
+	}
+	return nil
+}
+
+type connector struct{ base driver.Connector }
+
+func (c connector) Driver() driver.Driver { return blockedDriver{} }
+
+type blockedDriver struct{}
+
+func (blockedDriver) Open(string) (driver.Conn, error) { return nil, errScope }
+
+func (c connector) Connect(ctx context.Context) (driver.Conn, error) {
+	raw, e := c.base.Connect(ctx)
+	if e != nil {
+		return nil, e
+	}
+	return &connection{raw: raw}, nil
+}
+
+type connection struct {
+	raw    driver.Conn
+	active *transaction
+	broken bool
+}
+
+func (c *connection) Close() error { return c.raw.Close() }
+
+func (c *connection) Begin() (driver.Tx, error) { return nil, errScope }
+
+func (c *connection) Prepare(string) (driver.Stmt, error) { return nil, errScope }
+
+func (c *connection) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	k, ok := ctx.Value(scopeKey{}).(scope)
+	b, supported := c.raw.(driver.ConnBeginTx)
+	if !ok || !supported || k.tenant == "" || k.fs == "" || c.active != nil || opts.Isolation != driver.IsolationLevel(sql.LevelReadCommitted) {
+		return nil, errScope
+	}
+	tx, e := b.BeginTx(ctx, opts)
+	if e != nil {
+		return nil, e
+	}
+	c.active = &transaction{conn: c, raw: tx, k: k}
+	return c.active, nil
+}
+
+type transaction struct {
+	conn *connection
+	raw  driver.Tx
+	k    scope
+}
+
+func (t *transaction) finish(e error) error {
+	t.conn.active = nil
+	t.conn.broken = e != nil
+	return e
+}
+
+func (t *transaction) Commit() error { return t.finish(t.raw.Commit()) }
+
+func (t *transaction) Rollback() error { return t.finish(t.raw.Rollback()) }
+
+func (c *connection) IsValid() bool {
+	if c.broken || c.active != nil {
+		return false
+	}
+	v, ok := c.raw.(driver.Validator)
+	return !ok || v.IsValid()
+}
+
+func (c *connection) ResetSession(ctx context.Context) error {
+	if !c.IsValid() {
+		return driver.ErrBadConn
+	}
+	if r, ok := c.raw.(driver.SessionResetter); ok {
+		return r.ResetSession(ctx)
+	}
+	return nil
+}
+
+func (c *connection) PrepareContext(ctx context.Context, q string) (driver.Stmt, error) {
+	k, ok := ctx.Value(scopeKey{}).(scope)
+	p, supported := c.raw.(driver.ConnPrepareContext)
+	if !ok || !supported || c.active == nil || c.active.k != k {
+		return nil, errScope
+	}
+	switch q {
+	case isolation, gate, lockGate, advance, change, record, claim, pinned, mapping:
+	default:
+		return nil, errScope
+	}
+	if err := audit(q); err != nil {
+		return nil, err
+	}
+	st, e := p.PrepareContext(ctx, q)
+	if e != nil {
+		return nil, e
+	}
+	return &statement{st, c.active, q}, nil
+}
+
+type statement struct {
+	raw driver.Stmt
+	tx  *transaction
+	q   string
+}
+
+func (s *statement) Close() error { return s.raw.Close() }
+
+func (s *statement) NumInput() int { return strings.Count(s.q, "?") }
+
+func (s *statement) Exec([]driver.Value) (driver.Result, error) { return nil, errScope }
+
+func (s *statement) Query([]driver.Value) (driver.Rows, error) { return nil, errScope }
+
+func (s *statement) valid(ctx context.Context, args []driver.NamedValue, write bool) bool {
+	k, ok := ctx.Value(scopeKey{}).(scope)
+	if !ok || s.tx.conn.active != s.tx || s.tx.k != k || len(args) != s.NumInput() || write != (s.q == advance || s.q == record || s.q == claim) {
+		return false
+	}
+	if s.q == isolation {
+		return true
+	}
+	i := 0
+	if s.q == advance {
+		i = 2
+	}
+	return args[i].Value == k.tenant && args[i+1].Value == k.fs
+}
+
+func (s *statement) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	st, ok := s.raw.(driver.StmtExecContext)
+	if !ok || !s.valid(ctx, args, true) {
+		return nil, errScope
+	}
+	return st.ExecContext(ctx, args)
+}
+
+func (s *statement) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	st, ok := s.raw.(driver.StmtQueryContext)
+	if !ok || !s.valid(ctx, args, false) {
+		return nil, errScope
+	}
+	return st.QueryContext(ctx, args)
+}

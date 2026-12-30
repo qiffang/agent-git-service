@@ -1,0 +1,237 @@
+package metadb
+
+import (
+	"context"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"hash/fnv"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
+)
+
+var errState = errors.New("inconsistent Drive9 metadata")
+
+type Store struct{ db *sql.DB }
+
+func Open(dsn string) (*Store, error) {
+	cfg, e := mysql.ParseDSN(dsn)
+	if e != nil || cfg.DBName == "" || cfg.MultiStatements || cfg.InterpolateParams {
+		return nil, errState
+	}
+	if cfg.Params == nil {
+		cfg.Params = map[string]string{}
+	}
+	cfg.Params["transaction_isolation"] = "'READ-COMMITTED'"
+	cfg.Params["tidb_txn_mode"] = "'pessimistic'"
+	base, e := mysql.NewConnector(cfg)
+	if e != nil {
+		return nil, e
+	}
+	db := sql.OpenDB(connector{base})
+	db.SetMaxOpenConns(64)
+	db.SetMaxIdleConns(8)
+	return &Store{db}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) run(ctx context.Context, k scope, fn func(context.Context, *sql.Tx) error) error {
+	if len(k.tenant) > 255 || len(k.fs) > 255 {
+		return errScope
+	}
+	ctx = context.WithValue(ctx, scopeKey{}, k)
+	tx, e := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	var level, mode string
+	if e = tx.QueryRowContext(ctx, isolation).Scan(&level, &mode); e != nil {
+		return e
+	}
+	if !strings.EqualFold(level, "READ-COMMITTED") || !strings.EqualFold(mode, "pessimistic") {
+		return errState
+	}
+	if e = fn(ctx, tx); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+
+type state struct {
+	epoch      int64
+	deleted    bool
+	generation int64
+}
+
+func readState(row *sql.Row) (state, error) {
+	var v state
+	err := row.Scan(&v.epoch, &v.deleted, &v.generation)
+	if err == nil && (v.epoch < 1 || v.generation < 1) {
+		return state{}, errState
+	}
+	return v, err
+}
+
+func exactlyOne(result sql.Result, e error) error {
+	if e != nil {
+		return e
+	}
+	n, e := result.RowsAffected()
+	if e != nil {
+		return e
+	}
+	if n != 1 {
+		return errState
+	}
+	return nil
+}
+
+// Bump serializes changes on the same pre-provisioned shards as admission.
+// A lost commit acknowledgement is reconciled with the same change ID.
+func (s *Store) Bump(ctx context.Context, b *pb.CoordinateAuthEpochRequest) (*pb.CoordinateAuthEpochResponse, error) {
+	if b == nil || !b.BumpMetaEpoch || b.BumpDataEpoch || b.FsGeneration < 1 || b.ChangeId == "" || len(b.ChangeId) > 255 {
+		return nil, errState
+	}
+	k := scope{b.TenantId, b.FsId}
+	var final state
+	err := s.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
+		var current state
+		for shard := 0; shard < 16; shard++ {
+			v, e := readState(tx.QueryRowContext(ctx, lockGate, k.tenant, k.fs, shard))
+			if e != nil {
+				return e
+			}
+			if v.generation != b.FsGeneration || shard != 0 && current != v {
+				return errState
+			}
+			current = v
+		}
+		prior, e := readState(tx.QueryRowContext(ctx, change, k.tenant, k.fs, b.ChangeId))
+		if e == nil {
+			if prior.generation != current.generation || prior.epoch > current.epoch || prior.deleted != b.MarkFsDeleted || prior.deleted && !current.deleted {
+				return errState
+			}
+			final = prior
+			return nil
+		}
+		if !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
+		if current.deleted || current.epoch == math.MaxInt64 {
+			return errState
+		}
+		final = state{current.epoch + 1, b.MarkFsDeleted, current.generation}
+		for shard := 0; shard < 16; shard++ {
+			if e = exactlyOne(tx.ExecContext(ctx, advance, final.epoch, final.deleted, k.tenant, k.fs, shard)); e != nil {
+				return e
+			}
+		}
+		return exactlyOne(tx.ExecContext(ctx, record, k.tenant, k.fs, b.ChangeId, final.epoch, final.deleted, final.generation))
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &pb.CoordinateAuthEpochResponse{MetaAuthEpoch: uint64(final.epoch), FsDeleted: final.deleted}, nil
+}
+
+func shardFor(op string) uint32 { h := fnv.New32a(); h.Write([]byte(op)); return h.Sum32() % 16 }
+
+// Policy must recheck the current membership, credential, pending denials and
+// action. It runs without holding a transaction or a gate lock.
+type Policy interface {
+	Authorize(context.Context, *pb.SessionStart, int64, uint64) error
+}
+type Authority struct {
+	*Store
+	policy Policy
+}
+
+var _ gateway.Authority = (*Authority)(nil)
+
+func (s *Store) WithPolicy(p Policy) (*Authority, error) {
+	if p == nil || s == nil || s.db == nil {
+		return nil, errState
+	}
+	return &Authority{s, p}, nil
+}
+
+func (a *Authority) Admit(ctx context.Context, start *pb.SessionStart) (uint64, error) {
+	return a.verify(ctx, start, 0, true)
+}
+
+func (a *Authority) Check(ctx context.Context, start *pb.SessionStart, epoch uint64) error {
+	if epoch == 0 {
+		return gateway.ErrDenied
+	}
+	_, e := a.verify(ctx, start, epoch, false)
+	return e
+}
+
+func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected uint64, admit bool) (uint64, error) {
+	sub, e := gateway.ForegroundSubject(start)
+	if e != nil {
+		return 0, e
+	}
+	if len(sub.ID) > 2048 || start.OpId == "" || len(start.OpId) > 255 || len(start.SessionId) != 64 || start.Limits == nil {
+		return 0, errScope
+	}
+	if _, err := hex.DecodeString(start.SessionId); err != nil || start.Limits.DeadlineUnixMs <= time.Now().UnixMilli() {
+		return 0, gateway.ErrDenied
+	}
+	id := strings.ToLower(start.SessionId)
+	k := scope{sub.TenantID, sub.FSID}
+	var epoch uint64
+	var user int64
+	err := a.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
+		q := gate
+		if admit {
+			q = lockGate
+		}
+		v, e := readState(tx.QueryRowContext(ctx, q, k.tenant, k.fs, shardFor(start.OpId)))
+		if e != nil {
+			return e
+		}
+		epoch = uint64(v.epoch)
+		if v.deleted || v.generation != start.Scope.FsGeneration || !admit && epoch != expected {
+			return gateway.ErrDenied
+		}
+		e = tx.QueryRowContext(ctx, mapping, k.tenant, k.fs, sub.Type, sub.ID, v.generation).Scan(&user)
+		if errors.Is(e, sql.ErrNoRows) {
+			return gateway.ErrDenied
+		}
+		if e != nil {
+			return e
+		}
+		if user <= 0 {
+			return errState
+		}
+		if !admit {
+			var original int64
+			e = tx.QueryRowContext(ctx, pinned, k.tenant, k.fs, id, v.generation, start.OpId, v.epoch, sub.Type, sub.ID, start.Limits.DeadlineUnixMs).Scan(&original)
+			if errors.Is(e, sql.ErrNoRows) || e == nil && original != user {
+				return gateway.ErrDenied
+			}
+			return e
+		}
+		e = exactlyOne(tx.ExecContext(ctx, claim, k.tenant, k.fs, id, v.generation, start.OpId, start.Limits.DeadlineUnixMs, user, v.epoch, sub.Type, sub.ID))
+		var dbErr *mysql.MySQLError
+		if errors.As(e, &dbErr) && dbErr.Number == 1062 {
+			return gateway.ErrDenied
+		}
+		return e
+	})
+	if err != nil {
+		return 0, err
+	}
+	if e = a.policy.Authorize(ctx, start, user, epoch); e != nil {
+		return 0, e
+	}
+	return epoch, nil
+}

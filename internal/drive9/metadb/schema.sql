@@ -1,0 +1,28 @@
+-- Offline DDL for new workspaces only. Admission never initializes missing gates.
+CREATE TABLE perm_gates (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ shard TINYINT UNSIGNED NOT NULL, auth_epoch BIGINT NOT NULL,
+ fs_deleted BOOLEAN NOT NULL, fs_generation BIGINT NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,shard)
+);
+CREATE TABLE ags_epoch_changes (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ change_id VARBINARY(255) NOT NULL, auth_epoch BIGINT NOT NULL,
+ fs_deleted BOOLEAN NOT NULL, fs_generation BIGINT NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,change_id)
+);
+CREATE TABLE ags_sessions (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ session_id BINARY(64) NOT NULL, fs_generation BIGINT NOT NULL,
+ op_id VARBINARY(255) NOT NULL, expires_ms BIGINT NOT NULL,
+ user_id BIGINT NOT NULL, auth_epoch BIGINT NOT NULL,
+ subject_type VARBINARY(32) NOT NULL, subject_id VARBINARY(2048) NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,session_id),
+ KEY by_expiry (tenant_id,fs_id,expires_ms,session_id)
+);
+CREATE TABLE ags_subjects (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ subject_type VARBINARY(32) NOT NULL, subject_id VARBINARY(2048) NOT NULL,
+ user_id BIGINT NOT NULL, fs_generation BIGINT NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,subject_type,subject_id)
+);

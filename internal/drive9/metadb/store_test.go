@@ -1,0 +1,287 @@
+package metadb
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
+)
+
+// Scripted driver exercises database/sql's prepare and transaction path.
+type fake struct {
+	t                                                                                     *testing.T
+	prepares, execs, queries, locks, updates, records, claims, commits, rollbacks, checks int
+	fail                                                                                  string
+}
+
+func (f *fake) Driver() driver.Driver { return blockedDriver{} }
+
+func (f *fake) Connect(context.Context) (driver.Conn, error) { return f, nil }
+
+func (f *fake) Close() error { return nil }
+
+func (f *fake) Prepare(string) (driver.Stmt, error) { panic("legacy prepare") }
+
+func (f *fake) Begin() (driver.Tx, error) { panic("legacy begin") }
+
+func (f *fake) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+	f.locks = 0
+	return f, nil
+}
+
+func (f *fake) Commit() error {
+	f.commits++
+	if f.fail == "lost" {
+		return io.EOF
+	}
+	return nil
+}
+
+func (f *fake) Rollback() error { f.rollbacks++; return nil }
+
+func (f *fake) PrepareContext(_ context.Context, q string) (driver.Stmt, error) {
+	f.prepares++
+	return &stmt{f, q}, nil
+}
+
+type stmt struct {
+	f *fake
+	q string
+}
+
+func (s *stmt) Close() error { return nil }
+
+func (s *stmt) NumInput() int { return strings.Count(s.q, "?") }
+
+func (s *stmt) Exec([]driver.Value) (driver.Result, error) { panic("legacy exec") }
+
+func (s *stmt) Query([]driver.Value) (driver.Rows, error) { panic("legacy query") }
+
+func (s *stmt) ExecContext(_ context.Context, args []driver.NamedValue) (driver.Result, error) {
+	f := s.f
+	f.execs++
+	switch s.q {
+	case advance:
+		if f.locks != 16 || args[4].Value != int64(f.updates) || args[0].Value != int64(8) {
+			f.t.Error("write order", args)
+		}
+		f.updates++
+		if f.fail == "partial" && f.updates == 8 {
+			return driver.RowsAffected(0), nil
+		}
+	case claim:
+		f.claims++
+		if f.claims > 1 {
+			return nil, &mysql.MySQLError{Number: 1062}
+		}
+	case record:
+		if f.updates != 16 {
+			f.t.Error("record before gates")
+		}
+		f.records++
+	default:
+		f.t.Fatal(s.q)
+	}
+	return driver.RowsAffected(1), nil
+}
+
+type row struct {
+	data []driver.Value
+	done bool
+}
+
+func (r *row) Columns() []string { return make([]string, len(r.data)) }
+
+func (r *row) Close() error { return nil }
+
+func (r *row) Next(dst []driver.Value) error {
+	if r.done {
+		return io.EOF
+	}
+	copy(dst, r.data)
+	r.done = true
+	return nil
+}
+
+func (s *stmt) QueryContext(_ context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	f := s.f
+	f.queries++
+	r := &row{}
+	switch s.q {
+	case isolation:
+		r.data = []driver.Value{"READ-COMMITTED", "pessimistic"}
+		if f.fail == "isolation" {
+			r.data[0] = "REPEATABLE-READ"
+		}
+	case lockGate, gate:
+		if s.q == lockGate {
+			if f.fail != "session" && args[2].Value != int64(f.locks) {
+				f.t.Error("lock order", args)
+			}
+			f.locks++
+		}
+		r.data = []driver.Value{int64(7), f.fail == "deleted", int64(3)}
+		if f.fail == "missing" && f.locks == 8 {
+			r.done = true
+		}
+		if f.fail == "skew" && f.locks == 8 {
+			r.data[0] = int64(8)
+		}
+	case change:
+		r.data = []driver.Value{int64(6), false, int64(3)}
+		r.done = f.fail != "prior"
+	case mapping, pinned:
+		r.data = []driver.Value{int64(9)}
+		if f.fail == "remap" && s.q == pinned {
+			r.data[0] = int64(10)
+		}
+		if f.fail == "unmapped" {
+			r.done = true
+		}
+	default:
+		f.t.Fatal(s.q)
+	}
+	return r, nil
+}
+
+func (f *fake) Authorize(_ context.Context, _ *pb.SessionStart, u int64, epoch uint64) error {
+	if u != 9 || epoch != 7 || f.commits == 0 {
+		f.t.Error("wrong identity")
+	}
+	f.checks++
+	return nil
+}
+
+func fixture(t *testing.T, fail string) (*Store, *fake) {
+	f := &fake{t: t, fail: fail}
+	s := &Store{db: sql.OpenDB(connector{f})}
+	t.Cleanup(func() { s.Close() })
+	return s, f
+}
+
+func TestEpoch(t *testing.T) {
+	for _, name := range []string{"ok", "isolation", "deleted", "skew", "missing", "prior", "partial", "lost", "delete", "generation"} {
+		t.Run(name, func(t *testing.T) {
+			s, f := fixture(t, name)
+			b := &pb.CoordinateAuthEpochRequest{TenantId: "t", FsId: "ws", FsGeneration: 3, ChangeId: "chg", BumpMetaEpoch: true, MarkFsDeleted: name == "delete"}
+			if name == "generation" {
+				b.FsGeneration++
+			}
+			out, e := s.Bump(t.Context(), b)
+			switch name {
+			case "ok", "delete":
+				if e != nil || out.GetMetaAuthEpoch() != 8 || out.GetFsDeleted() != b.MarkFsDeleted || f.commits != 1 || f.records != 1 {
+					t.Fatal(out, e, f)
+				}
+			case "prior":
+				if e != nil || out.GetMetaAuthEpoch() != 6 || f.updates != 0 {
+					t.Fatal(out, e)
+				}
+			default:
+				if e == nil || out != nil || name != "lost" && f.rollbacks != 1 {
+					t.Fatal(out, e, f)
+				}
+			}
+		})
+	}
+}
+
+func TestAdmission(t *testing.T) {
+	s, f := fixture(t, "session")
+	a, e := s.WithPolicy(f)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx := t.Context()
+	req := &pb.SessionStart{SessionId: strings.Repeat("a", 64), OpId: "o", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 3}, Principal: &pb.VerifiedPrincipal{SubjectType: "credential_lineage", SubjectId: "iam:x"}, Limits: &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli()}}
+	epoch, e := a.Admit(ctx, req)
+	if e != nil || epoch != 7 {
+		t.Fatal(epoch, e)
+	}
+	if e := a.Check(ctx, req, epoch); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := a.Admit(ctx, req); !errors.Is(e, gateway.ErrDenied) {
+		t.Fatal(e)
+	}
+	if e := a.Check(ctx, req, 6); !errors.Is(e, gateway.ErrDenied) {
+		t.Fatal(e)
+	}
+	for _, f.fail = range []string{"deleted", "unmapped", "remap"} {
+		if e := a.Check(ctx, req, epoch); !errors.Is(e, gateway.ErrDenied) {
+			t.Fatal(e)
+		}
+	}
+	if f.checks != 2 {
+		t.Fatal(f.checks)
+	}
+}
+
+func TestGuard(t *testing.T) {
+	s, f := fixture(t, "")
+	ctx := t.Context()
+	if _, e := s.db.PrepareContext(ctx, gate); !errors.Is(e, errScope) {
+		t.Fatal(e)
+	}
+	k := scope{"t", "ws"}
+	e := s.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
+		for _, bad := range []string{strings.Replace(gate, "tenant_id=? AND ", "", 1), strings.Replace(gate, "fs_id=? AND ", "", 1), gate + " OR TRUE", gate + "; SELECT 1", gate + " UNION " + gate} {
+			if _, e := tx.PrepareContext(ctx, bad); !errors.Is(e, errScope) {
+				t.Fatal(e)
+			}
+		}
+		if f.prepares != 1 {
+			t.Fatal("unapproved prepare")
+		}
+		st, e := tx.PrepareContext(ctx, gate)
+		if e != nil {
+			return e
+		}
+		defer st.Close()
+		for _, bad := range []scope{{"other", "ws"}, {"t", "other"}} {
+			if _, e := st.QueryContext(ctx, bad.tenant, bad.fs, 0); !errors.Is(e, errScope) {
+				t.Fatal(e)
+			}
+			if _, e := st.QueryContext(context.WithValue(ctx, scopeKey{}, bad), "t", "ws", 0); !errors.Is(e, errScope) {
+				t.Fatal(e)
+			}
+			if _, e := tx.ExecContext(ctx, advance, 2, false, bad.tenant, bad.fs, 0); !errors.Is(e, errScope) {
+				t.Fatal(e)
+			}
+		}
+		if f.queries != 1 || f.execs != 0 {
+			t.Fatal("rejected bindings reached driver")
+		}
+		return nil
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+}
+
+func TestOpenSettings(t *testing.T) {
+	for _, dsn := range []string{"", "/db?multiStatements=true", "/db?interpolateParams=true"} {
+		if _, e := Open(dsn); e == nil {
+			t.Fatal("invalid configuration accepted")
+		}
+	}
+	s, e := Open("/db")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer s.Close()
+	if s.db.Stats().MaxOpenConnections != 64 {
+		t.Fatal("pool limit")
+	}
+	if _, e := s.WithPolicy(nil); e == nil {
+		t.Fatal("nil policy")
+	}
+}
