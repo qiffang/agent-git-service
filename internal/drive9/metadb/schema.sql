@@ -44,3 +44,9 @@ CREATE TABLE outbox_wakeup (
  PRIMARY KEY (bucket,tenant_id,fs_id),
  KEY due (bucket,has_pending,next_due,tenant_id,fs_id)
 );
+CREATE TABLE ags_owner_spaces (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ space_id VARBINARY(255) NOT NULL, fs_generation BIGINT NOT NULL,
+ user_id BIGINT NOT NULL, enabled BOOLEAN NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,space_id)
+);

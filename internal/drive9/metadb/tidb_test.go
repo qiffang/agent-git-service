@@ -53,6 +53,7 @@ func TestTiDBAdmission(t *testing.T) {
 			q    string
 			args []any
 		}{
+			{ownerSpace, []any{k.tenant, fs, "gs1"}}, {lockOwner, []any{k.tenant, fs, "gs1"}}, {incrementUser, []any{2, k.tenant, fs, "user", 1}},
 			{lockMarker, []any{k.tenant, fs}}, {lockSequence, []any{k.tenant, fs, "user"}}, {lockWake, []any{k.tenant, fs, bucketFor(scope{k.tenant, fs})}},
 			{moveMarker, []any{2, k.tenant, fs, 1}}, {tombReceipt, []any{k.tenant, fs, "tombstone:test"}},
 			{gate, []any{k.tenant, fs, 0}}, {lockGate, []any{k.tenant, fs, 0}}, {advance, []any{2, false, k.tenant, fs, 0}},
@@ -178,5 +179,97 @@ func checkPointPlan(t *testing.T, ctx context.Context, db *sql.DB, q string, arg
 	}
 	if !point {
 		t.Fatal("point access unproven", q)
+	}
+}
+
+type firstOwnerPolicy struct{}
+
+func (firstOwnerPolicy) AuthorizeEnrollment(_ context.Context, _ *pb.SessionStart, r gateway.SmartRequest, epoch uint64) error {
+	if r.Space != "gs1" || r.Repo != "demo" || epoch != 1 {
+		return gateway.ErrDenied
+	}
+	return nil
+}
+func (firstOwnerPolicy) Authorize(_ context.Context, _ *pb.SessionStart, id int64, epoch uint64) error {
+	if epoch != 1 || id != 1 {
+		return gateway.ErrDenied
+	}
+	return nil
+}
+
+func TestTiDBOwner(t *testing.T) {
+	dsn := os.Getenv("DRIVE9_AGS_ISOLATED_TEST_DSN")
+	if dsn == "" {
+		t.Skip("isolated TiDB fixture required")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	tenant := "fixture-" + uuid.NewString()
+	var replicas []*Authority
+	for range 2 {
+		s, e := Open(dsn)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer s.Close()
+		a, e := s.WithPolicy(firstOwnerPolicy{})
+		if e != nil {
+			t.Fatal(e)
+		}
+		replicas = append(replicas, a)
+	}
+	for _, fs := range []string{"ws", "other"} {
+		r := initRequest(false)
+		r.TenantId = tenant
+		r.FsId = fs
+		if _, e := replicas[0].Initialize(ctx, r); e != nil {
+			t.Fatal(e)
+		}
+	}
+	makeStart := func(id string) *pb.SessionStart {
+		r := ownerStart()
+		r.Scope.TenantId = tenant
+		r.SessionId = strings.Repeat(id, 64)
+		r.OpId = id
+		return r
+	}
+	var wg sync.WaitGroup
+	begin := make(chan struct{})
+	for i, a := range replicas {
+		wg.Go(func() {
+			r := makeStart([]string{"a", "b"}[i])
+			<-begin
+			if epoch, e := a.Admit(ctx, r); e != nil || epoch != 1 {
+				t.Error(epoch, e)
+				return
+			}
+			if e := a.Check(ctx, r, 1); e != nil {
+				t.Error(e)
+			}
+		})
+	}
+	close(begin)
+	wg.Wait()
+	for _, fs := range []string{"ws", "other"} {
+		e := replicas[0].run(ctx, scope{tenant, fs}, func(ctx context.Context, tx *sql.Tx) error {
+			var n int64
+			if e := tx.QueryRowContext(ctx, lockSequence, tenant, fs, "user").Scan(&n); e != nil {
+				return e
+			}
+			if fs == "ws" && n != 2 || fs == "other" && n != 1 {
+				return errState
+			}
+			e := verifyOwner(ctx, tx, scope{tenant, fs}, "gs1", 1, 3)
+			if fs == "other" {
+				if !errors.Is(e, gateway.ErrDenied) {
+					return errState
+				}
+				return nil
+			}
+			return e
+		})
+		if e != nil {
+			t.Fatal(e)
+		}
 	}
 }

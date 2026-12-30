@@ -1,0 +1,191 @@
+package metadb
+
+import (
+	"context"
+	"database/sql/driver"
+	"errors"
+	"io"
+	"math"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
+)
+
+type ownerRows struct {
+	epoch, next, user, owner int64
+	enabled                  bool
+	session                  string
+}
+
+func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) {
+	d := &f.ownerTx
+	switch q {
+	case gate, lockGate:
+		if q == lockGate {
+			f.locks++
+		}
+		return &row{data: []driver.Value{d.epoch, false, int64(3)}}, nil
+	case ownerSpace, lockOwner:
+		if a[2].Value != "gs1" {
+			f.t.Fatal("space")
+		}
+		return &row{data: []driver.Value{d.owner, d.enabled, int64(3)}, done: d.owner == 0}, nil
+	case mapping:
+		if a[2].Value != "workspace_owner" || a[3].Value != "drive9_owner:ws" {
+			f.t.Fatal("subject")
+		}
+		return &row{data: []driver.Value{d.user}, done: d.user == 0}, nil
+	case pinned:
+		return &row{data: []driver.Value{d.user}, done: d.session != a[2].Value}, nil
+	case lockSequence:
+		if f.locks != 1 || a[2].Value != "user" {
+			f.t.Fatal("sequence order")
+		}
+		return &row{data: []driver.Value{d.next}, done: d.next == 0}, nil
+	}
+	panic(q)
+}
+func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error) {
+	d := &f.ownerTx
+	if f.fail == q {
+		return nil, io.EOF
+	}
+	if f.locks != 1 {
+		f.t.Fatal("write without gate")
+	}
+	switch q {
+	case incrementUser:
+		if a[3].Value != "user" || a[4].Value != d.next || a[0].Value != d.next+1 {
+			f.t.Fatal("sequence")
+		}
+		d.next++
+	case insertOwner:
+		if d.owner != 0 || a[2].Value != "gs1" || a[3].Value != int64(3) {
+			f.t.Fatal("space reservation")
+		}
+		d.owner = a[4].Value.(int64)
+		d.enabled = a[5].Value.(bool)
+	case claim:
+		if d.session == a[2].Value {
+			return nil, &mysql.MySQLError{Number: 1062}
+		}
+		if a[6].Value != d.owner {
+			f.t.Fatal("session")
+		}
+		d.session = a[2].Value.(string)
+	case insertSubject:
+		if d.user != 0 || a[4].Value != d.owner {
+			f.t.Fatal("subject reservation")
+		}
+		d.user = a[4].Value.(int64)
+	default:
+		panic(q)
+	}
+	return driver.RowsAffected(1), nil
+}
+
+type enrollmentPolicy struct {
+	*fake
+	calls int
+}
+
+func (p *enrollmentPolicy) AuthorizeEnrollment(_ context.Context, s *pb.SessionStart, r gateway.SmartRequest, epoch uint64) error {
+	p.calls++
+	if p.commits != 1 || epoch != 7 || r.Repo != "demo" || r.Space != "gs1" || !r.Discovery || !r.Receive {
+		p.t.Fatal("wrong preflight")
+	}
+	switch p.fail {
+	case "deny":
+		return gateway.ErrDenied
+	case "outage":
+		return io.EOF
+	case "revoke":
+		p.owner.epoch++
+	case "peer":
+		p.owner.next = 10
+		p.owner.owner = 9
+		p.owner.user = 9
+		p.owner.enabled = true
+	}
+	return nil
+}
+
+func ownerStart() *pb.SessionStart {
+	return &pb.SessionStart{SessionId: strings.Repeat("a", 64), OpId: "op", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 3, DataAuthEpoch: 1}, Principal: &pb.VerifiedPrincipal{Space: "gs1", SubjectType: "workspace_owner", SubjectId: "drive9_owner:ws", ScopedRepoName: "demo", AllowedActions: []string{"read", "write", "create"}}, Limits: &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli()}, HttpRequest: &pb.HttpRequestMeta{Method: "GET", Path: "/gs1/demo.git/info/refs", RawQuery: "service=git-receive-pack"}}
+}
+
+func TestOwnerEnrollment(t *testing.T) {
+	for _, name := range []string{"ticket", "root", "peer", "existing user"} {
+		t.Run(name, func(t *testing.T) {
+			s, f := fixture(t, name)
+			d := &ownerRows{epoch: 7, next: 9}
+			f.owner = d
+			p := &enrollmentPolicy{fake: f}
+			a, _ := s.WithPolicy(p)
+			r := ownerStart()
+			if name == "root" {
+				r.Principal.ScopedRepoName = ""
+			}
+			if name == "existing user" {
+				d.next = 10
+				d.user = 9
+			}
+			if epoch, e := a.Admit(t.Context(), r); e != nil || epoch != 7 || d.owner != 9 || d.user != 9 || !d.enabled || d.next != 10 {
+				t.Fatal(epoch, e, d)
+			}
+			if e := a.Check(t.Context(), r, 7); e != nil {
+				t.Fatal(e)
+			}
+			r.SessionId = strings.Repeat("b", 64)
+			if _, e := a.Admit(t.Context(), r); e != nil || p.calls != 1 || d.next != 10 {
+				t.Fatal(e, d)
+			}
+			d.enabled = false
+			if e := a.Check(t.Context(), r, 7); !errors.Is(e, gateway.ErrDenied) {
+				t.Fatal(e)
+			}
+			if _, e := a.Admit(t.Context(), r); !errors.Is(e, gateway.ErrDenied) || p.calls != 1 {
+				t.Fatal(e)
+			}
+		})
+	}
+}
+func TestOwnerEnrollmentRefusals(t *testing.T) {
+	for _, name := range []string{"deny", "outage", "revoke", "missing", "overflow", "clone", "mismatch", "disabled", "replay", "no policy", incrementUser, insertOwner, claim, insertSubject} {
+		t.Run(name, func(t *testing.T) {
+			s, f := fixture(t, name)
+			d := &ownerRows{epoch: 7, next: 9}
+			f.owner = d
+			p := &enrollmentPolicy{fake: f}
+			a, _ := s.WithPolicy(p)
+			r := ownerStart()
+			switch name {
+			case "missing":
+				d.next = 0
+			case "overflow":
+				d.next = math.MaxInt64
+			case "clone":
+				r.HttpRequest.RawQuery = "service=git-upload-pack"
+			case "mismatch":
+				r.Principal.ScopedRepoName = "other"
+			case "disabled":
+				d.owner = 9
+			case "replay":
+				d.session = r.SessionId
+			case "no policy":
+				a, _ = s.WithPolicy(f)
+			}
+			before := *d
+			if name == "revoke" {
+				before.epoch++
+			}
+			if epoch, e := a.Admit(t.Context(), r); e == nil || epoch != 0 || *d != before || f.checks != 0 {
+				t.Fatal(epoch, e, d)
+			}
+		})
+	}
+}

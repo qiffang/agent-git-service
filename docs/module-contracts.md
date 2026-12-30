@@ -356,3 +356,23 @@ only after verifying the original deletion receipt and its parameters.
 Unrecorded stale calls fail. A partial set of shards can also reflect a
 concurrent first commit between READ COMMITTED reads. Abort the attempt
 and recheck on retry. Never fill missing shards from a partial result.
+
+### First push owner enrollment
+
+Only an authenticated workspace_owner with read, write and create on a
+writable workspace may request enrollment during canonical receive-pack
+GET discovery. The request must match the verified space and any repository
+constraint. POST, upload-pack and API routes never enroll users. Standard
+Smart HTTP parsing requires lowercase repository names, a single .git
+suffix and the exact normalized method and query supplied by Drive9.
+
+The policy must explicitly implement OwnerPolicy to enable enrollment.
+Sample the shard first and check enrollment policy outside the transaction.
+Recheck the same epoch under lock and serialize allocations on the existing
+user counter. Commit the Space owner, session claim, new ID and subject
+mapping together. Keep disabled Space records. Every owner recheck reads
+the current Space binding. Enrollment grants no repository or branch
+permission by itself. The separate action policy runs after identity
+enrollment and may reject the action without removing the identity.
+Drive9 remains responsible for current credential and workspace status.
+No production enrollment policy or API listener is enabled here.

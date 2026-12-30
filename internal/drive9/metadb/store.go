@@ -200,7 +200,7 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 	}
 	// Pin the server-issued grant, including the single-repo restriction and
 	// credential version. A subject mapping alone cannot distinguish tickets.
-	if start.Scope.DataAuthEpoch == 0 || start.Principal.Space == "" {
+	if start.Scope.DataAuthEpoch == 0 || start.Principal.Space == "" || len(start.Principal.Space) > 255 {
 		return 0, gateway.ErrDenied
 	}
 	grant, err := (proto.MarshalOptions{Deterministic: true}).Marshal(&pb.SessionStart{Scope: start.Scope, Principal: start.Principal})
@@ -212,6 +212,13 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 	k := scope{sub.TenantID, sub.FSID}
 	var epoch uint64
 	var user int64
+	var enrollmentEpoch uint64
+	if admit && sub.Type == "workspace_owner" {
+		enrollmentEpoch, err = a.enrollment(ctx, k, start)
+		if err != nil {
+			return 0, err
+		}
+	}
 	err = a.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
 		q := gate
 		if admit {
@@ -225,15 +232,31 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 		if v.deleted || v.generation != start.Scope.FsGeneration || !admit && epoch != expected {
 			return gateway.ErrDenied
 		}
-		e = tx.QueryRowContext(ctx, mapping, k.tenant, k.fs, sub.Type, sub.ID, v.generation).Scan(&user)
-		if errors.Is(e, sql.ErrNoRows) {
-			return gateway.ErrDenied
-		}
-		if e != nil {
-			return e
-		}
-		if user <= 0 {
-			return errState
+		var newSubject bool
+		if enrollmentEpoch != 0 {
+			if epoch != enrollmentEpoch || start.Limits.DeadlineUnixMs <= time.Now().UnixMilli() {
+				return gateway.ErrDenied
+			}
+			user, newSubject, e = reserveOwner(ctx, tx, k, sub, start.Principal.Space, v.generation)
+			if e != nil {
+				return e
+			}
+		} else {
+			e = tx.QueryRowContext(ctx, mapping, k.tenant, k.fs, sub.Type, sub.ID, v.generation).Scan(&user)
+			if errors.Is(e, sql.ErrNoRows) {
+				return gateway.ErrDenied
+			}
+			if e != nil {
+				return e
+			}
+			if user <= 0 {
+				return errState
+			}
+			if sub.Type == "workspace_owner" {
+				if e := verifyOwner(ctx, tx, k, start.Principal.Space, user, v.generation); e != nil {
+					return e
+				}
+			}
 		}
 		if !admit {
 			var original int64
@@ -247,6 +270,9 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 		var dbErr *mysql.MySQLError
 		if errors.As(e, &dbErr) && dbErr.Number == 1062 {
 			return gateway.ErrDenied
+		}
+		if e == nil && newSubject {
+			return exactlyOne(tx.ExecContext(ctx, insertSubject, k.tenant, k.fs, sub.Type, sub.ID, user, v.generation))
 		}
 		return e
 	})

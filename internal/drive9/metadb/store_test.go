@@ -20,6 +20,8 @@ import (
 
 // Scripted driver exercises database/sql's prepare and transaction path.
 type fake struct {
+	owner                                                                                 *ownerRows
+	ownerTx                                                                               ownerRows
 	fixture                                                                               *initRows
 	working                                                                               initRows
 	grant                                                                                 []byte
@@ -42,6 +44,9 @@ func (f *fake) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
 	if f.fixture != nil {
 		f.working = *f.fixture
 	}
+	if f.owner != nil {
+		f.ownerTx = *f.owner
+	}
 	f.locks = 0
 	return f, nil
 }
@@ -49,6 +54,9 @@ func (f *fake) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
 func (f *fake) Commit() error {
 	if f.fixture != nil {
 		*f.fixture = f.working
+	}
+	if f.owner != nil {
+		*f.owner = f.ownerTx
 	}
 	f.commits++
 	if f.fail == "lost" {
@@ -86,6 +94,9 @@ func (s *stmt) Query([]driver.Value) (driver.Rows, error) { panic("legacy query"
 func (s *stmt) ExecContext(_ context.Context, args []driver.NamedValue) (driver.Result, error) {
 	f := s.f
 	f.execs++
+	if f.owner != nil {
+		return f.ownerExec(s.q, args)
+	}
 	if f.fixture != nil {
 		return f.apply(s.q, args)
 	}
@@ -138,6 +149,9 @@ func (r *row) Next(dst []driver.Value) error {
 func (s *stmt) QueryContext(_ context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	f := s.f
 	f.queries++
+	if f.owner != nil && s.q != isolation {
+		return f.ownerQuery(s.q, args)
+	}
 	if f.fixture != nil && s.q != isolation {
 		return f.lookup(s.q, args)
 	}
@@ -178,6 +192,8 @@ func (s *stmt) QueryContext(_ context.Context, args []driver.NamedValue) (driver
 			r.done = false
 			r.data = []driver.Value{int64(7), true, int64(3), false}
 		}
+	case ownerSpace:
+		r.data = []driver.Value{int64(9), true, int64(3)}
 	case mapping, pinned:
 		if s.q == pinned && !bytes.Equal(f.grant, args[9].Value.([]byte)) {
 			r.done = true
@@ -355,7 +371,7 @@ func TestOpenSettings(t *testing.T) {
 }
 
 func TestAuditShape(t *testing.T) {
-	for _, q := range []string{gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
+	for _, q := range []string{ownerSpace, lockOwner, insertSubject, insertOwner, incrementUser, gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
 		if audit(q) != nil {
 			t.Error(q)
 		}
