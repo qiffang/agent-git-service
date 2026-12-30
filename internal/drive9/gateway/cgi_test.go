@@ -54,8 +54,8 @@ func TestCGIEnvironment(t *testing.T) {
 	}
 }
 func TestCGIResponseReject(t *testing.T) {
-	op := &Operation{start: discovery()}
-	for _, h := range []string{"Status: 403 Forbidden", "Content-Type: text/plain", "Expires: " + strings.Repeat("x", 8192), "Content-Type: application/x-git-receive-pack-advertisement\nSet-Cookie: no", "Content-Type: application/x-git-receive-pack-advertisement\nContent-Type: application/x-git-receive-pack-advertisement"} {
+	op := cgiOperation(t, discovery(), nil)
+	for _, h := range []string{"", "Pragma: no-cache", "Status: 403 Forbidden", "Content-Type: text/plain", "Expires: " + strings.Repeat("x", 8192), "Content-Type: application/x-git-receive-pack-advertisement\nSet-Cookie: no", "Content-Type: application/x-git-receive-pack-advertisement\nContent-Type: application/x-git-receive-pack-advertisement"} {
 		if e := op.ForwardCGI(strings.NewReader(h + "\n\n")); e != ErrProtocol {
 			t.Fatal(e)
 		}
@@ -68,6 +68,9 @@ func TestLocalCGIDiscovery(t *testing.T) {
 	}
 	dir := t.TempDir()
 	if out, e := exec.Command(git, "init", "--bare", filepath.Join(dir, "repo.git")).CombinedOutput(); e != nil {
+		t.Fatal(e, string(out))
+	}
+	if out, e := exec.Command(git, "-C", filepath.Join(dir, "repo.git"), "config", "http.receivepack", "false").CombinedOutput(); e != nil {
 		t.Fatal(e, string(out))
 	}
 	for _, svc := range []string{"git-upload-pack", "git-receive-pack"} {
@@ -94,6 +97,7 @@ func TestLocalCGIDiscovery(t *testing.T) {
 		st.Principal = discovery().Principal
 		st.HttpRequest = discovery().HttpRequest
 		st.HttpRequest.RawQuery = "service=" + svc
+		st.HttpRequest.Headers = map[string]*pb.HeaderValues{"Content-Type": {Values: []string{"text/plain"}}}
 		if e := s.Handle(w); e != nil {
 			t.Fatal(e)
 		}
@@ -137,6 +141,14 @@ func TestLocalCGIUploadPackV2(t *testing.T) {
 	out, e := cmd.Output()
 	if e != nil || !bytes.Contains(out, []byte("Content-Type: application/x-git-upload-pack-result")) || !bytes.HasSuffix(out, []byte("0000")) {
 		t.Fatal(e, string(out))
+	}
+	w := &wire{ctx: t.Context(), out: make(chan *pb.AGSFrame, 4)}
+	op = cgiOperation(t, st, w)
+	if e := op.ForwardCGI(bytes.NewReader(out)); e != nil {
+		t.Fatal(e)
+	}
+	if w.next(t).GetHttpResponseHead().GetStatusCode() != 200 || string(w.next(t).GetHttpResponseChunk().GetData()) != "0000" {
+		t.Fatal("bad v2 response")
 	}
 }
 
@@ -188,5 +200,72 @@ func TestCGIFailedBodyDoesNotFinish(t *testing.T) {
 	}
 	if len(w.out) != 0 {
 		t.Fatal("extra frames")
+	}
+}
+
+func cgiOperation(t *testing.T, st *pb.SessionStart, w stream) *Operation {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	t.Cleanup(func() { cancel(nil) })
+	return &Operation{start: st, mux: &mux{ctx: ctx, cancel: cancel, wire: w, frame: 4096, check: func(ctx context.Context) error { return ctx.Err() }}}
+}
+
+type brokenCGIWire struct{ *wire }
+
+func (w brokenCGIWire) Send(f *pb.AGSFrame) error {
+	if f.GetHttpResponseChunk() != nil {
+		return io.ErrClosedPipe
+	}
+	return w.wire.Send(f)
+}
+
+func TestCGIForwardBoundaries(t *testing.T) {
+	for _, op := range []*Operation{nil, {}, {start: &pb.SessionStart{}}} {
+		if _, e := op.CGIEnvironment(0); e != ErrProtocol {
+			t.Fatal(e)
+		}
+		if e := op.ForwardCGI(strings.NewReader("")); e != ErrProtocol {
+			t.Fatal(e)
+		}
+	}
+	w := &wire{ctx: t.Context(), out: make(chan *pb.AGSFrame, 4)}
+	st := discovery()
+	op := cgiOperation(t, st, brokenCGIWire{w})
+	if e := op.ForwardCGI(nil); e != ErrProtocol {
+		t.Fatal(e)
+	}
+	const header = "Content-Type: application/x-git-receive-pack-advertisement\n"
+	if e := op.ForwardCGI(strings.NewReader(header)); e != ErrProtocol {
+		t.Fatal(e)
+	}
+	st.HttpRequest = &pb.HttpRequestMeta{Method: "POST", Path: "/gs1/demo.git/git-receive-pack", HasBody: true, ContentLength: 4}
+	if e := op.ForwardCGI(strings.NewReader("Content-Type: application/x-git-receive-pack-result\n\n0000")); e != ErrProtocol || len(w.out) != 0 {
+		t.Fatal(e)
+	}
+	st.HttpRequest = discovery().HttpRequest
+	if e := op.ForwardCGI(strings.NewReader(header + "\n0000")); e != io.ErrClosedPipe || len(w.out) != 1 {
+		t.Fatal(e)
+	}
+}
+
+func TestCGIServiceConfig(t *testing.T) {
+	st := discovery()
+	st.Limits = &pb.SessionLimits{MaxPushBytes: 100}
+	for _, receive := range []bool{true, false} {
+		if !receive {
+			st.HttpRequest.RawQuery = "service=git-upload-pack"
+		}
+		env, e := (&Operation{start: st}).CGIEnvironment(0)
+		if e != nil {
+			t.Fatal(e)
+		}
+		service := "false"
+		if receive {
+			service = "true"
+		}
+		for _, v := range []string{"GIT_CONFIG_COUNT=10", "GIT_CONFIG_KEY_1=receive.procReceiveRefs", "GIT_CONFIG_VALUE_1=", "GIT_CONFIG_KEY_4=receive.procReceiveRefs", "GIT_CONFIG_VALUE_4=refs/", "GIT_CONFIG_KEY_5=http.receivepack", "GIT_CONFIG_VALUE_5=" + service, "GIT_CONFIG_KEY_6=http.uploadpack", "GIT_CONFIG_VALUE_6=true", "GIT_CONFIG_KEY_7=gc.auto", "GIT_CONFIG_VALUE_7=0", "GIT_CONFIG_KEY_8=uploadpack.allowAnySHA1InWant", "GIT_CONFIG_VALUE_8=false", "GIT_CONFIG_KEY_9=core.fsmonitor", "GIT_CONFIG_VALUE_9=false"} {
+			if !slices.Contains(env, v) {
+				t.Fatal(v)
+			}
+		}
 	}
 }

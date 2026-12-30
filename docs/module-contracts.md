@@ -384,8 +384,10 @@ environment for git-http-backend in the private group. Supply the measured
 decompressed length, including for chunked input. Server must preserve the
 single matching POST Content-Type and optional single Git-Protocol header.
 Forward up to 8192 bytes of Git extra parameters without control characters.
-ForwardCGI accepts up to 8192 bytes of CGI headers, rebuilds a successful
-Git response and streams the body. On failure abort the transport. Only
+ForwardCGI excludes receive-pack POST entirely. Push status requires a
+separate path that checks durable publication before sending any packet.
+Discovery and upload-pack accept up to 8192 bytes of CGI headers, rebuild a successful
+Git response and stream the body. On failure abort the transport. Only
 the caller can send final EOF after checking process exit and the receive
 gate result. These helpers do not launch a process or create a mount.
 

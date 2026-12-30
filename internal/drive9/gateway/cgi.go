@@ -14,6 +14,9 @@ import (
 // runs the immutable image's git-http-backend with /repo.git mounted.
 // For a chunked request length is measured after bounded private spooling.
 func (op *Operation) CGIEnvironment(length int64) ([]string, error) {
+	if op == nil || op.start.GetLimits() == nil {
+		return nil, ErrProtocol
+	}
 	r, e := ParseSmart(op.start)
 	if e != nil {
 		return nil, e
@@ -34,10 +37,16 @@ func (op *Operation) CGIEnvironment(length int64) ([]string, error) {
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 		"GIT_PROJECT_ROOT=/", "GIT_HTTP_EXPORT_ALL=1", "REMOTE_USER=git",
 		"REQUEST_METHOD=" + h.Method, "PATH_INFO=/repo.git/" + action, "QUERY_STRING=" + query,
-		"GIT_CONFIG_COUNT=4", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=/usr/libexec/ags-hooks",
-		"GIT_CONFIG_KEY_1=receive.procReceiveRefs", "GIT_CONFIG_VALUE_1=refs/",
+		"GIT_CONFIG_COUNT=10", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=/usr/libexec/ags-hooks",
+		"GIT_CONFIG_KEY_1=receive.procReceiveRefs", "GIT_CONFIG_VALUE_1=",
 		"GIT_CONFIG_KEY_2=receive.advertisePushOptions", "GIT_CONFIG_VALUE_2=true",
 		"GIT_CONFIG_KEY_3=receive.autogc", "GIT_CONFIG_VALUE_3=false",
+		"GIT_CONFIG_KEY_4=receive.procReceiveRefs", "GIT_CONFIG_VALUE_4=refs/",
+		"GIT_CONFIG_KEY_5=http.receivepack", "GIT_CONFIG_VALUE_5=" + strconv.FormatBool(r.Receive),
+		"GIT_CONFIG_KEY_6=http.uploadpack", "GIT_CONFIG_VALUE_6=true",
+		"GIT_CONFIG_KEY_7=gc.auto", "GIT_CONFIG_VALUE_7=0",
+		"GIT_CONFIG_KEY_8=uploadpack.allowAnySHA1InWant", "GIT_CONFIG_VALUE_8=false",
+		"GIT_CONFIG_KEY_9=core.fsmonitor", "GIT_CONFIG_VALUE_9=false",
 	}
 	if !r.Discovery {
 		env = append(env, "CONTENT_TYPE=application/x-"+service+"-request", "CONTENT_LENGTH="+strconv.FormatInt(length, 10))
@@ -45,7 +54,7 @@ func (op *Operation) CGIEnvironment(length int64) ([]string, error) {
 	protocol := ""
 	contentType := false
 	for name, values := range h.Headers {
-		if strings.EqualFold(name, "Content-Type") {
+		if !r.Discovery && strings.EqualFold(name, "Content-Type") {
 			if contentType || len(values.GetValues()) != 1 || values.Values[0] != "application/x-"+service+"-request" {
 				return nil, ErrProtocol
 			}
@@ -86,13 +95,21 @@ func (r SmartRequest) service() string {
 	return "git-upload-pack"
 }
 
-// ForwardCGI accepts only a successful Git response. Rebuild outbound
+// ForwardCGI streams only discovery and upload-pack. Rebuild outbound
 // headers rather than relaying arbitrary CGI headers or diagnostic bodies.
 // The caller must verify process exit and hook completion before final EOF.
 func (op *Operation) ForwardCGI(src io.Reader) error {
+	if op == nil || op.start == nil || op.mux == nil || src == nil {
+		return ErrProtocol
+	}
 	r, e := ParseSmart(op.start)
 	if e != nil {
 		return e
+	}
+	// Receive-pack status must be validated against durable publication
+	// before sending even the first packet.
+	if r.Receive && !r.Discovery {
+		return ErrProtocol
 	}
 	expected := "application/x-" + r.service() + "-result"
 	if r.Discovery {
