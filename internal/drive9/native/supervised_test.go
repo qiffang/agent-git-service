@@ -197,3 +197,38 @@ func TestSupervisedPreflightRollback(t *testing.T) {
 		})
 	}
 }
+
+func TestSupervisedConnectionCleanup(t *testing.T) {
+	for _, mode := range []string{"gone", "lost-ready", "lookup", "close"} {
+		t.Run(mode, func(t *testing.T) {
+			p := testNativePool()
+			g := &Supervised{base: new(group), create: func() (processControl, error) { return new(fakeControl), nil }}
+			closed := 0
+			err := p.Run(t.Context(), "t", g, func(context.Context) error {
+				g.watch.pending = true
+				g.watch.closeDir = func() error {
+					closed++
+					if mode == "close" {
+						return io.ErrClosedPipe
+					}
+					return nil
+				}
+				if mode == "lost-ready" {
+					return io.ErrUnexpectedEOF
+				}
+				g.watch.id = 42
+				g.watch.exists = func(uint32) (bool, error) {
+					if mode == "lookup" {
+						return false, io.ErrClosedPipe
+					}
+					return false, nil
+				}
+				return nil
+			})
+			_ = g.Verify()
+			if closed != 1 || (err == nil) != (mode == "gone") || errors.Is(err, ErrResidual) != (mode != "gone") || (p.active != 0) != (mode != "gone") {
+				t.Fatal(closed, err, p.active)
+			}
+		})
+	}
+}

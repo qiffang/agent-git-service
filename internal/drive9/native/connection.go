@@ -1,0 +1,111 @@
+package native
+
+import (
+	"bufio"
+	"encoding/binary"
+	"errors"
+	"io"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+// Read the anonymous device number without doing I/O on an unserved
+// FUSE mount. Only the fixed repository mount is accepted.
+func connectionID(src io.Reader, target string) (uint32, error) {
+	scan := bufio.NewScanner(src)
+	var id uint32
+	for scan.Scan() {
+		left, right, ok := strings.Cut(scan.Text(), " - ")
+		fields := strings.Fields(left)
+		if !ok || len(fields) < 6 {
+			return 0, syscall.EINVAL
+		}
+		if fields[4] != target {
+			continue
+		}
+		typ := strings.Fields(right)
+		minor, ok := strings.CutPrefix(fields[2], "0:")
+		n, err := strconv.ParseUint(minor, 10, 20)
+		if !ok || err != nil || n == 0 || minor != strconv.FormatUint(n, 10) || id != 0 || fields[3] != "/" || len(typ) < 3 || typ[0] != "fuse" || typ[1] != "ags" {
+			return 0, syscall.EINVAL
+		}
+		id = uint32(n)
+	}
+	if err := scan.Err(); err != nil {
+		return 0, err
+	}
+	if id == 0 {
+		return 0, syscall.ENOENT
+	}
+	return id, nil
+}
+
+func mountReady(digest [32]byte, id uint32) []byte {
+	return binary.BigEndian.AppendUint32(digest[:], id)
+}
+func readMountReady(src io.Reader, expected [32]byte) (uint32, error) {
+	var digest [32]byte
+	if _, err := io.ReadFull(src, digest[:]); err != nil {
+		return 0, err
+	}
+	if digest != expected || digest == ([32]byte{}) {
+		return 0, syscall.EINVAL
+	}
+	var id uint32
+	if err := binary.Read(src, binary.BigEndian, &id); err != nil {
+		return 0, err
+	}
+	if id == 0 || id >= 1<<20 {
+		return 0, syscall.EINVAL
+	}
+	return id, requireEOF(src)
+}
+
+// A missing directory is evidence only after a positive observation.
+type connectionWatch struct {
+	claimed  atomic.Bool
+	closeDir func() error
+	exists   func(uint32) (bool, error)
+	pending  bool
+	id       uint32
+}
+
+func (w *connectionWatch) observe(id uint32) error {
+	ok, err := w.exists(id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrResidual
+	}
+	w.id = id
+	return nil
+}
+func (w *connectionWatch) verifyGone() (err error) {
+	if w.closeDir != nil {
+		defer func() { err = errors.Join(err, w.closeDir()) }()
+	}
+	if !w.pending {
+		return nil
+	}
+	if w.id == 0 {
+		return ErrResidual
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		present, err := w.exists(w.id)
+		if err != nil {
+			return err
+		}
+		if !present {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return ErrResidual
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

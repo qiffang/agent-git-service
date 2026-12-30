@@ -34,7 +34,7 @@ func TestReadChild(t *testing.T) {
 	if mode == "bad-ready" {
 		d[0]++
 	}
-	if sendRecord(os.NewFile(5, "ready"), d[:]) != nil {
+	if sendRecord(os.NewFile(5, "ready"), mountReady(d, 42)) != nil {
 		os.Exit(12)
 	}
 	if checkAck(os.NewFile(6, "start"), d) != nil {
@@ -84,7 +84,7 @@ func TestReadSupervisor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"ok", "bad-ready", "exit", "bad-result", "late-error", "adapter-error", "disconnect", "write", "receive", "cancel", "push-ok", "push-none", "push-bad", "push-eof", "missing-gate", "read-gate"} {
+	for _, mode := range []string{"ok", "bad-ready", "missing-connection", "exit", "bad-result", "late-error", "adapter-error", "disconnect", "write", "receive", "cancel", "push-ok", "push-none", "push-bad", "push-eof", "missing-gate", "read-gate"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 			defer cancel()
@@ -93,7 +93,8 @@ func TestReadSupervisor(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			job := httpJob{startCmd: (*exec.Cmd).Start, request: CGI{Discovery: true}, pid: 1, ipc: 2, network: 3, mount: mountSpec{ParentMountNS: 5, TmpBytes: 4096}, files: ep, launch: adapter.Launch{Frame: 4096, IDBytes: 100, UID: 1000, GID: 1001, Ticket: ticket}}
+			watch := &connectionWatch{exists: func(id uint32) (bool, error) { return id == 42 && mode != "missing-connection", nil }}
+			job := httpJob{watch: watch, startCmd: (*exec.Cmd).Start, request: CGI{Discovery: true}, pid: 1, ipc: 2, network: 3, mount: mountSpec{ParentMountNS: 5, TmpBytes: 4096}, files: ep, launch: adapter.Launch{Frame: 4096, IDBytes: 100, UID: 1000, GID: 1001, Ticket: ticket}}
 			calls := 0
 			if strings.HasPrefix(mode, "push-") || mode == "missing-gate" || mode == "read-gate" {
 				if mode != "read-gate" {
@@ -150,6 +151,12 @@ func TestReadSupervisor(t *testing.T) {
 				}
 				return exec.CommandContext(run, exe, "-test.run=^TestAdapterChild$", "--", "--adapter-test", m)
 			})
+			if err == nil && (!watch.pending || watch.id != 42) {
+				t.Fatal("missing connection observation")
+			}
+			if mode == "missing-connection" && (files.calls.Load() != 0 || watch.verifyGone() == nil) {
+				t.Fatal("unconfirmed connection")
+			}
 			if ctx.Err() != nil && mode != "cancel" {
 				t.Fatal("waited for deadline")
 			}

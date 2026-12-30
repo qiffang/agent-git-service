@@ -595,7 +595,11 @@ device, 4 the fixed big-endian initRecord followed by up to 8192 protocol
 bytes and EOF, 5 the readiness writer and 6 the release reader. The parent
 must supply a fresh nonce and actual parent namespace IDs. No adapter
 ticket or arbitrary environment is accepted. After pivot and identity
-checks, init returns the SHA-256 digest of the complete record and EOF.
+checks, init returns the SHA-256 digest of the complete record, the
+repository FUSE device minor as a big-endian uint32, and EOF on FD 5.
+Use matching parent and init builds. Init reads the unique fuse mount
+with source ags at the fixed repository path in /proc/self/mountinfo
+before pivot, without issuing requests to the unserved mount.
 The parent must verify this on the private pipe, start and verify the
 associated adapter, then send that digest and EOF on the release pipe.
 The digest correlates the two steps and does not authenticate a peer.
@@ -695,7 +699,17 @@ populated 1 or EBUSY during removal keeps the descriptor open. Reissue
 kill and recheck every 50 ms for up to 30 seconds. Confirmed empty state
 and successful removal supersede transient busy observations. The pool's
 five-second timeout and thirty-second draining rule still apply. Permanent failure closes the handle and quarantines
-the slot. The base group must independently verify mounts and connections.
+the slot.
+
+Each supervised HTTP run opens /sys/fs/fuse/connections before launch
+and verifies the fusectl filesystem type. The supervisor needs read-only
+visibility of this control directory for the lifetime of the operation.
+Before starting the adapter it must observe the reported connection
+directory relative to that same open descriptor. After child teardown,
+Verify requires ENOENT there, retrying a present directory every 50 ms
+for up to 30 seconds. A lost readiness record after init starts, missing
+initial observation, lookup error or close error prevents slot release.
+The base group must still verify mount cleanup and other open resources.
 TestPrivateHTTP uses the low-level runner when AGS_TEST_CGROUP_PARENT
 is absent. With an exclusively delegated parent, the same read and push
 cases require Pool.Supervise, check both helper PIDs and a third process

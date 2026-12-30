@@ -18,6 +18,7 @@ import (
 )
 
 type httpJob struct {
+	watch             *connectionWatch
 	startCmd          func(*exec.Cmd) error
 	request           CGI
 	gate              *receive.Gate
@@ -161,11 +162,20 @@ func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 	}
 	in.Close()
 	out.Close()
+	if j.watch != nil {
+		j.watch.pending = true
+	}
 	if err = sendRecord(config, data); err != nil {
 		return err
 	}
-	if err = checkAck(ready, digest); err != nil {
+	id, err := readMountReady(ready, digest)
+	if err != nil {
 		return err
+	}
+	if j.watch != nil {
+		if err = j.watch.observe(id); err != nil {
+			return err
+		}
 	}
 	p, err = launchAdapter(run, device, j.files, j.launch, adapterCmd, j.startCmd)
 	if err != nil {

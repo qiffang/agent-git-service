@@ -22,6 +22,7 @@ type processControl interface {
 // Supervised adds process accounting to a fresh resource group. Pool
 // owns its lifecycle, including teardown after a partial Start.
 type Supervised struct {
+	watch                connectionWatch
 	base                 Group
 	create               func() (processControl, error)
 	mu                   sync.Mutex
@@ -94,7 +95,7 @@ func (g *Supervised) Verify() error {
 		if g.control != nil {
 			g.verifyErr = disposeLeaf(g.control)
 		}
-		g.verifyErr = errors.Join(g.verifyErr, g.base.Verify())
+		g.verifyErr = errors.Join(g.verifyErr, g.watch.verifyGone(), g.base.Verify())
 	})
 	return g.verifyErr
 }

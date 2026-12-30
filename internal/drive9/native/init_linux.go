@@ -56,10 +56,21 @@ func RunInit() error {
 	if err = device.Close(); err != nil {
 		return err
 	}
+	info, err := os.Open("/proc/self/mountinfo")
+	if err != nil {
+		return err
+	}
+	id, err := connectionID(info, gitRoot+"/repo.git")
+	if e := info.Close(); e != nil {
+		return e
+	}
+	if err != nil {
+		return err
+	}
 	if err = r.Mount.enterRuntime(); err != nil {
 		return err
 	}
-	if _, err = ready.Write(digest[:]); err != nil {
+	if _, err = ready.Write(mountReady(digest, id)); err != nil {
 		return err
 	}
 	if err = ready.Close(); err != nil {
