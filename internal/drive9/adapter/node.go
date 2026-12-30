@@ -16,10 +16,11 @@ import (
 
 type tree struct {
 	*stream
-	mu      sync.Mutex
-	root    *node
-	idBytes int
-	ids     map[string]gofs.StableAttr
+	mu       sync.Mutex
+	root     *node
+	writable bool
+	idBytes  int
+	ids      map[string]gofs.StableAttr
 }
 
 type node struct {
@@ -38,11 +39,11 @@ var (
 
 // NewRoot reads the root identity from the same pre-bound stream used by
 // every callback. Inode numbers have no meaning outside this mount.
-func NewRoot(ctx context.Context, files repofs.Channel, frame, idBytes int) (gofs.InodeEmbedder, error) {
+func NewRoot(ctx context.Context, files repofs.Channel, frame, idBytes int, writable bool) (gofs.InodeEmbedder, error) {
 	if idBytes < 1 || files == nil || frame < 1 || frame > 256<<10 {
 		return nil, syscall.EINVAL
 	}
-	t := &tree{stream: &stream{files: files, frame: frame}}
+	t := &tree{writable: writable, stream: &stream{files: files, frame: frame}}
 	a, e := t.stat(ctx, "")
 	if e != 0 {
 		return nil, e
@@ -171,11 +172,7 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*go
 	if e != 0 {
 		return nil, e
 	}
-	v, e := n.tree.stable(a, &out.Attr)
-	if e != 0 {
-		return nil, e
-	}
-	return n.NewInode(ctx, &node{tree: n.tree, id: a.LocalNodeId, kind: a.Kind}, v), 0
+	return n.entry(ctx, a, out)
 }
 
 func (n *node) Readdir(ctx context.Context) (gofs.DirStream, syscall.Errno) {
@@ -208,29 +205,4 @@ func (n *node) Readdir(ctx context.Context) (gofs.DirStream, syscall.Errno) {
 		list = append(list, fuse.DirEntry{Name: d.Name, Mode: v.Mode, Ino: v.Ino})
 	}
 	return gofs.NewListDirStream(list), 0
-}
-
-func (n *node) Open(ctx context.Context, flags uint32) (gofs.FileHandle, uint32, syscall.Errno) {
-	if flags&(syscall.O_ACCMODE|syscall.O_CREAT|syscall.O_TRUNC|syscall.O_APPEND) != 0 {
-		return nil, 0, syscall.EROFS
-	}
-	n.tree.mu.Lock()
-	defer n.tree.mu.Unlock()
-	p, _, e := n.checked(ctx)
-	if e != 0 {
-		return nil, 0, e
-	}
-	r, e := n.tree.call(ctx, &pb.FsRequest{Op: &pb.FsRequest_Open{Open: &pb.FsOpenOp{RelPath: p, Flags: pb.OpenFlags_OPEN_RDONLY}}})
-	if e != 0 {
-		return nil, 0, e
-	}
-	if r.HandleId == 0 {
-		return nil, 0, syscall.EIO
-	}
-	h := &handle{s: n.tree.stream, id: r.HandleId, nodeID: n.id, read: true}
-	if fillAttr(r.Attr, n.id, pb.NodeKind_NODE_KIND_FILE, &fuse.Attr{}) != 0 {
-		h.Release(ctx)
-		return nil, 0, syscall.EIO
-	}
-	return h, 0, 0
 }

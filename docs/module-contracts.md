@@ -475,5 +475,8 @@ total bytes of distinct opaque identity keys, including the root, separately
 from process memory. Inode numbers are allocated once per identity for the
 life of this tree. Directory pages reuse repofs validation. Node Getattr
 delegates to a matching open handle when available. Read-only Open checks
-the returned identity before handing the descriptor to the bridge. This
-stage does not enable a kernel mount or directory mutations.
+the returned identity before handing the descriptor to the bridge. The
+launcher must set writable from the bound slot. Write opens, create, link,
+rename, mkdir and removal use the same stream and tree lock. Link and
+rename reject a destination in another tree. The gateway and Drive9 must
+still enforce mount scope and protected paths. No kernel mount is enabled.

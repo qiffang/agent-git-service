@@ -62,7 +62,7 @@ func TestBridgeIdentity(t *testing.T) {
 		t.Fatalf("unexpected %v", q)
 		return nil
 	})
-	n, err := NewRoot(t.Context(), files, 1024, 7)
+	n, err := NewRoot(t.Context(), files, 1024, 7, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,16 +125,16 @@ func TestNodeFailures(t *testing.T) {
 		files := channel(func(*pb.FsRequest) *pb.FsResponse {
 			return &pb.FsResponse{Attr: &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_DIR, LocalNodeId: "root"}}
 		})
-		_, e := NewRoot(t.Context(), files, frame, 4)
+		_, e := NewRoot(t.Context(), files, frame, 4, false)
 		if (e == nil) != (frame == 1 || frame == 256<<10) {
 			t.Fatal(frame, e)
 		}
 	}
-	if _, e := NewRoot(t.Context(), nil, 1, 4); e == nil {
+	if _, e := NewRoot(t.Context(), nil, 1, 4, false); e == nil {
 		t.Fatal("nil channel")
 	}
 	for _, a := range []*pb.FileAttr{nil, {}, {Kind: pb.NodeKind_NODE_KIND_FILE, LocalNodeId: "wrong"}} {
-		if _, e := NewRoot(t.Context(), channel(func(*pb.FsRequest) *pb.FsResponse { return &pb.FsResponse{Attr: a} }), 1, 4); e == nil {
+		if _, e := NewRoot(t.Context(), channel(func(*pb.FsRequest) *pb.FsResponse { return &pb.FsResponse{Attr: a} }), 1, 4, false); e == nil {
 			t.Fatal(a)
 		}
 	}
@@ -143,10 +143,10 @@ func TestNodeFailures(t *testing.T) {
 func TestIdentityBudget(t *testing.T) {
 	a := &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_DIR, LocalNodeId: "root"}
 	files := channel(func(*pb.FsRequest) *pb.FsResponse { return &pb.FsResponse{Attr: a} })
-	if _, e := NewRoot(t.Context(), files, 1024, 3); e != syscall.ENOMEM {
+	if _, e := NewRoot(t.Context(), files, 1024, 3, false); e != syscall.ENOMEM {
 		t.Fatal(e)
 	}
-	root, err := NewRoot(t.Context(), files, 1024, 5)
+	root, err := NewRoot(t.Context(), files, 1024, 5, false)
 	if err != nil {
 		t.Fatal(err)
 	}
