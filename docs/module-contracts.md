@@ -535,12 +535,14 @@ Staging alone does not change root or authorize command execution.
 
 Run the kernel fixture only in a disposable, mount-capable Linux test
 image with /dev/fuse, an immutable /usr/local/bin/ags-fuse built from
-this checkout, and traversable root-owned 0755 directories at
+this checkout, immutable /usr/bin/git and its dependencies inside the runtime,
+and traversable root-owned 0755 directories at
 /usr/local/lib/ags-root/{tmp,repo.git}. Run as root with CGO_ENABLED=0
 using `go test -tags drive9_fuse -count=1 -run '^TestPrivateKernelMount$' ./internal/drive9/native`.
 The fixture uses a child PID/mount/network/IPC namespace, real adapter,
 and simulated repository. It checks parent mount visibility, kernel
-flags, root stat and mkdir in both modes. It does not run Git or TiDB.
+flags, root stat, Git symbolic-ref HEAD and mkdir in both modes. It does
+not run TiDB or serve a client push.
 
 After the device closes, the CGO-disabled Linux init must pivot into the
 runtime bind and detach the old root. It sets no_new_privs across Go

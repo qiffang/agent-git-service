@@ -23,13 +23,36 @@ import (
 )
 
 type kernelFiles struct {
-	roots   atomic.Int32
-	created atomic.Bool
+	roots    atomic.Int32
+	created  atomic.Bool
+	readHead atomic.Bool
+	next     atomic.Uint64
 }
 
 func (f *kernelFiles) Call(_ context.Context, q *pb.FsRequest) (*pb.FsResponse, error) {
+	const head = "ref: refs/heads/main\n"
+	attr := &pb.FileAttr{LocalNodeId: "HEAD", Kind: pb.NodeKind_NODE_KIND_FILE, Mode: 0600, Nlink: 1, Size: int64(len(head))}
 	id := "write"
 	switch {
+	case q.GetStat() != nil && (q.GetStat().HandleId != 0 || q.GetStat().RelPath == "HEAD"):
+		return &pb.FsResponse{Attr: attr}, nil
+	case q.GetOpen() != nil && q.GetOpen().RelPath == "HEAD" && q.GetOpen().Flags == pb.OpenFlags_OPEN_RDONLY:
+		return &pb.FsResponse{Attr: attr, HandleId: f.next.Add(1)}, nil
+	case q.GetReadAt() != nil && q.GetReadAt().HandleId != 0:
+		r := q.GetReadAt()
+		if r.Offset < 0 {
+			return nil, filepipe.ErrPipe
+		}
+		start := min(r.Offset, int64(len(head)))
+		end := min(start+int64(r.Length), int64(len(head)))
+		if start == 0 && end > 0 {
+			f.readHead.Store(true)
+		}
+		return &pb.FsResponse{Data: []byte(head[start:end]), Eof: end == int64(len(head))}, nil
+	case q.GetClose() != nil || q.GetFlush() != nil:
+		return &pb.FsResponse{}, nil
+	case q.GetStat() != nil && (q.GetStat().RelPath == "objects" || q.GetStat().RelPath == "refs"):
+		id = q.GetStat().RelPath
 	case q.GetStat() != nil && q.GetStat().RelPath == "":
 		f.roots.Add(1)
 		id = "root"
@@ -37,6 +60,8 @@ func (f *kernelFiles) Call(_ context.Context, q *pb.FsRequest) (*pb.FsResponse, 
 		if !f.created.Load() {
 			return &pb.FsResponse{Errno: int32(unix.ENOENT)}, nil
 		}
+	case q.GetStat() != nil:
+		return &pb.FsResponse{Errno: int32(unix.ENOENT)}, nil
 	case q.GetMkdir() != nil && q.GetMkdir().RelPath == "write":
 		if !f.created.CompareAndSwap(false, true) {
 			return nil, filepipe.ErrPipe
@@ -127,6 +152,9 @@ func TestPrivateKernelMount(t *testing.T) {
 			}
 			if files.created.Load() != (rw == 1) {
 				t.Fatal("unexpected mkdir forwarding")
+			}
+			if !files.readHead.Load() {
+				t.Fatal("Git did not read HEAD")
 			}
 			if files.roots.Load() < 2 {
 				t.Fatal("missing kernel stat")
@@ -228,6 +256,15 @@ func TestMountInitFixture(t *testing.T) {
 	info, err := os.Stat("/repo.git")
 	if err != nil || !info.IsDir() {
 		t.Fatal("root stat", err)
+	}
+	cmd := exec.Command("/usr/bin/git", "--git-dir=/repo.git", "symbolic-ref", "HEAD")
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/tmp", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"}
+	cmd.Dir = "/"
+	cmd.Stdin = strings.NewReader("")
+	cmd.Stderr = io.Discard
+	out, err := cmd.Output()
+	if err != nil || string(out) != "refs/heads/main\n" {
+		t.Fatal("Git HEAD lookup failed", err)
 	}
 	err = os.Mkdir("/repo.git/write", 0700)
 	if s.Writable == 0 && !errors.Is(err, unix.EROFS) || s.Writable == 1 && err != nil {
