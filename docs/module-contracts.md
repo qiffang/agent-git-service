@@ -610,3 +610,15 @@ Only discovery and upload-pack may use this path. Both declared and streamed
 negotiation lengths are bounded. CGI output may stream before process exit,
 but final EOF requires successful input delivery, Git exit and group cleanup.
 On error abort the operation without attempting a second response.
+
+Native RunPush requires receive-pack POST, a writable primary attachment
+and the operation's frozen Gate. Init record version 2 carries only this
+method. Its private Unix socket pair uses child FD 9 (close-on-exec).
+After entering the private root and dropping privileges, init accepts one
+hook on /run/ags/publish.sock in an operation-local 4 KiB tmpfs. Init
+signals byte 1 before relaying the bounded proc-receive exchange. If Git
+exits before connecting, init sends byte 0 followed by EOF. This permits
+only a report denying every ref. The caller must still check FinishCGI
+after process and cleanup success. A missing marker, bad exchange or
+unconfirmed publication aborts the operation. Read-only version 1
+receives neither this mount nor the publication channel.

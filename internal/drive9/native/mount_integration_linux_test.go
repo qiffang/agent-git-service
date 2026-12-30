@@ -186,6 +186,9 @@ func assertMounts(t *testing.T, inside bool, rw uint8) {
 		gitRoot + "/tmp":      {"rw", "nosuid", "nodev", "noexec"},
 		gitRoot + "/repo.git": {[]string{"ro", "rw"}[rw], "nosuid", "nodev", "noexec"},
 	}
+	if rw == 1 {
+		want[gitRoot+"/run/ags"] = []string{"rw", "nosuid", "nodev", "noexec"}
+	}
 	seen := map[string]bool{}
 	for scan.Scan() {
 		fields := strings.Fields(scan.Text())
@@ -193,6 +196,9 @@ func assertMounts(t *testing.T, inside bool, rw uint8) {
 			t.Fatal("invalid mountinfo")
 		}
 		target := fields[4]
+		if rw == 0 && target == gitRoot+"/run/ags" {
+			t.Fatal("unexpected hook mount")
+		}
 		flags, ok := want[target]
 		if !ok {
 			continue
@@ -207,7 +213,7 @@ func assertMounts(t *testing.T, inside bool, rw uint8) {
 				t.Fatal(target, "missing", flag)
 			}
 		}
-		if target == gitRoot+"/tmp" && !strings.Contains(scan.Text(), " - tmpfs ") {
+		if (target == gitRoot+"/tmp" || target == gitRoot+"/run/ags") && !strings.Contains(scan.Text(), " - tmpfs ") {
 			t.Fatal("expected tmpfs")
 		}
 		if target == gitRoot+"/repo.git" && (!strings.Contains(scan.Text(), " - fuse ") || strings.Contains(scan.Text(), "allow_other")) {

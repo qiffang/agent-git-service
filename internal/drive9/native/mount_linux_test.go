@@ -25,6 +25,11 @@ func TestStageMounts(t *testing.T) {
 			{"tmpfs", gitRoot + "/tmp", "tmpfs", restricted, "mode=0700,uid=123,gid=456,size=4096"},
 			{"ags", gitRoot + "/repo.git", "fuse", flags, "fd=3,rootmode=40000,user_id=123,group_id=456"},
 		}
+		if rw == 1 {
+			last := want[len(want)-1]
+			want[len(want)-1] = call{"tmpfs", gitRoot + "/run/ags", "tmpfs", restricted, "mode=0700,uid=123,gid=456,size=4096"}
+			want = append(want, last)
+		}
 		for fail := -1; fail < len(want); fail++ {
 			n := 0
 			err := spec.stage(2, 3, func(a, b, c string, f uintptr, d string) error {

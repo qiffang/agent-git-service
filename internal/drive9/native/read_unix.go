@@ -7,34 +7,41 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"syscall"
 
 	"github.com/ngaut/agent-git-service/internal/drive9/adapter"
 	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
+	"github.com/ngaut/agent-git-service/internal/drive9/receive"
 )
 
-type readJob struct {
+type httpJob struct {
 	request           CGI
+	gate              *receive.Gate
 	mount             mountSpec
 	pid, ipc, network uint64
 	files             *filepipe.Endpoint
 	launch            adapter.Launch
 }
 
-func (j readJob) record() ([]byte, error) {
+func (j httpJob) record() ([]byte, error) {
 	if _, err := j.launch.Options(); err != nil {
 		return nil, err
 	}
-	if j.files == nil || j.launch.Writable != 0 || !j.request.Valid() || j.mount.TmpBytes == 0 || j.mount.TmpBytes > 1<<63-1 {
+	push := j.request.Receive && !j.request.Discovery
+	if push != (j.gate != nil) || push != (j.launch.Writable == 1) || j.mount.Writable != j.launch.Writable {
+		return nil, syscall.EINVAL
+	}
+	if j.files == nil || !j.request.Valid() || j.mount.TmpBytes == 0 || j.mount.TmpBytes > 1<<63-1 {
 		return nil, syscall.EINVAL
 	}
 	r := initRecord{Version: 1, ParentPID: j.pid, ParentIPC: j.ipc, ParentNet: j.network, Mount: j.mount, Length: j.request.Length, ProtocolLength: uint16(len(j.request.Protocol))}
 	r.Mount.UID, r.Mount.GID = j.launch.UID, j.launch.GID
 	switch {
-	case j.request.Receive && !j.request.Discovery:
-		return nil, syscall.EINVAL
+	case push:
+		r.Version, r.Method = 2, receivePack
 	case j.request.Receive:
 		r.Method = advertiseReceive
 	case j.request.Discovery:
@@ -55,7 +62,7 @@ func sendRecord(w *os.File, data []byte) error {
 
 // run owns device and both child stdio ends. The caller services the
 // opposite ends concurrently. Never share these pipes between jobs.
-func (j readJob) run(ctx context.Context, device, in, out *os.File, initCmd, adapterCmd func(context.Context) *exec.Cmd) (err error) {
+func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, adapterCmd func(context.Context) *exec.Cmd) (err error) {
 	for _, f := range []*os.File{device, in, out} {
 		if f != nil {
 			defer f.Close()
@@ -101,6 +108,17 @@ func (j readJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 	cmd.Dir = "/"
 	cmd.Stdin, cmd.Stdout = in, out
 	cmd.ExtraFiles = append([]*os.File{device}, child[:]...)
+	var hook net.Conn
+	var peer *os.File
+	if j.gate != nil {
+		hook, peer, err = privatePair()
+		if err != nil {
+			return err
+		}
+		defer hook.Close()
+		defer peer.Close()
+		cmd.ExtraFiles = append(cmd.ExtraFiles, peer)
+	}
 	if err = cmd.Start(); err != nil {
 		return err
 	}
@@ -117,6 +135,26 @@ func (j readJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 			<-p.Done()
 		}
 	}()
+	var published chan error
+	if j.gate != nil {
+		peer.Close()
+		published = make(chan error, 1)
+		go func() {
+			e := servePublication(run, hook, j.gate)
+			if e != nil {
+				cancel()
+			}
+			published <- e
+		}()
+		defer func() {
+			if err != nil {
+				cancel()
+			}
+			if published != nil {
+				err = errors.Join(err, <-published)
+			}
+		}()
+	}
 	for _, f := range child {
 		f.Close()
 	}
@@ -151,6 +189,13 @@ func (j readJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 	}
 	if err = checkAck(result, digest); err != nil {
 		return err
+	}
+	if published != nil {
+		err = <-published
+		published = nil
+		if err != nil {
+			return err
+		}
 	}
 	select {
 	case <-p.Lost():

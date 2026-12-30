@@ -1,6 +1,7 @@
 package native
 
 import (
+	"net"
 	"os"
 	"os/exec"
 
@@ -74,7 +75,29 @@ func RunInit() error {
 	cmd.Dir = "/"
 	cmd.Env = req.Environment()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err = cmd.Run(); err != nil {
+	if r.Method == receivePack {
+		f := os.NewFile(9, "publication")
+		if f == nil {
+			return unix.EBADF
+		}
+		conn, e := net.FileConn(f)
+		f.Close()
+		if e != nil {
+			return e
+		}
+		defer conn.Close()
+		if _, ok := conn.(*net.UnixConn); !ok {
+			return unix.EINVAL
+		}
+		l, e := net.Listen("unix", "/run/ags/publish.sock")
+		if e != nil {
+			return e
+		}
+		err = runWithHook(l, conn, cmd.Run)
+	} else {
+		err = cmd.Run()
+	}
+	if err != nil {
 		return err
 	}
 	if err = sendRecord(result, digest[:]); err != nil {

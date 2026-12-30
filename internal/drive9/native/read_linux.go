@@ -8,6 +8,7 @@ import (
 
 	"github.com/ngaut/agent-git-service/internal/drive9/adapter"
 	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
+	"github.com/ngaut/agent-git-service/internal/drive9/receive"
 	"golang.org/x/sys/unix"
 )
 
@@ -15,13 +16,31 @@ import (
 // The caller must reserve capacity, drain stdout concurrently, and
 // independently verify cleanup before releasing the reservation.
 func RunRead(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, tmpBytes uint64, in, out *os.File) error {
+	return runHTTP(ctx, req, files, launch, tmpBytes, in, out, nil)
+}
+
+// RunPush requires a live Gate. Spool stdout privately until Gate.Report
+// verifies the result after successful exit and cleanup.
+func RunPush(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, tmpBytes uint64, in, out *os.File, gate *receive.Gate) error {
+	if gate == nil || !req.Receive || req.Discovery {
+		if in != nil {
+			in.Close()
+		}
+		if out != nil {
+			out.Close()
+		}
+		return syscall.EINVAL
+	}
+	return runHTTP(ctx, req, files, launch, tmpBytes, in, out, gate)
+}
+func runHTTP(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, tmpBytes uint64, in, out *os.File, gate *receive.Gate) error {
 	if in != nil {
 		defer in.Close()
 	}
 	if out != nil {
 		defer out.Close()
 	}
-	job := readJob{request: req, files: files, launch: launch, mount: mountSpec{TmpBytes: tmpBytes}}
+	job := httpJob{gate: gate, request: req, files: files, launch: launch, mount: mountSpec{Writable: launch.Writable, TmpBytes: tmpBytes}}
 	for name, dest := range map[string]*uint64{"pid": &job.pid, "ipc": &job.ipc, "net": &job.network, "mnt": &job.mount.ParentMountNS} {
 		id, err := namespaceID(name)
 		if err != nil {

@@ -63,6 +63,12 @@ func (s mountSpec) stage(current uint64, fd int, mount func(string, string, stri
 	if err := mount("tmpfs", gitRoot+"/tmp", "tmpfs", safe|unix.MS_NOEXEC, tmp); err != nil {
 		return err
 	}
+	if s.Writable == 1 {
+		opts := fmt.Sprintf("mode=0700,uid=%d,gid=%d,size=4096", s.UID, s.GID)
+		if err := mount("tmpfs", gitRoot+"/run/ags", "tmpfs", safe|unix.MS_NOEXEC, opts); err != nil {
+			return err
+		}
+	}
 	flags := uintptr(safe | unix.MS_NOEXEC)
 	if s.Writable == 0 {
 		flags |= unix.MS_RDONLY

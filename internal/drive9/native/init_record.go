@@ -8,9 +8,8 @@ import (
 	"syscall"
 )
 
-// initRecord is sent over a private pipe. The first record version only
-// supports read-only operations. Receive-pack POST needs a publication
-// gate and cannot run through this entry point.
+// Version 1 is read-only. Version 2 requires a writable mount and the
+// publication channel on descriptor 9, exclusively for receive-pack POST.
 type initRecord struct {
 	Version                         uint8
 	Nonce                           [32]byte
@@ -25,10 +24,18 @@ const (
 	advertiseUpload uint8 = iota + 1
 	advertiseReceive
 	uploadPack
+	receivePack
 )
 
 func (r initRecord) request(protocol string) (CGI, error) {
-	if r.Version != 1 || r.Nonce == ([32]byte{}) || r.ParentPID == 0 || r.ParentIPC == 0 || r.ParentNet == 0 || r.Mount.ParentMountNS == 0 || r.Mount.Writable != 0 || int(r.ProtocolLength) != len(protocol) {
+	if r.Method == receivePack {
+		if r.Version != 2 || r.Mount.Writable != 1 {
+			return CGI{}, syscall.EINVAL
+		}
+	} else if r.Version != 1 || r.Mount.Writable != 0 {
+		return CGI{}, syscall.EINVAL
+	}
+	if r.Nonce == ([32]byte{}) || r.ParentPID == 0 || r.ParentIPC == 0 || r.ParentNet == 0 || r.Mount.ParentMountNS == 0 || int(r.ProtocolLength) != len(protocol) {
 		return CGI{}, syscall.EINVAL
 	}
 	c := CGI{Length: r.Length, Protocol: protocol}
@@ -37,6 +44,8 @@ func (r initRecord) request(protocol string) (CGI, error) {
 		c.Discovery = true
 	case advertiseReceive:
 		c.Discovery = true
+		c.Receive = true
+	case receivePack:
 		c.Receive = true
 	case uploadPack:
 	default:
