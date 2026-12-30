@@ -451,3 +451,10 @@ stream counters, checks authority and tracks dirty handles. Publication,
 repair, result lookup and import remain outside this transport. Cancellation
 during I/O closes the connection. A failed transport requires group teardown.
 This package does not create a mount or launch a process.
+
+Drive9 adapter file handles serialize range reads, writes and synchronization
+against the server handle ID. Reads split at the negotiated frame. The Linux
+mount must set MaxWrite at most that frame so each append is a single request.
+FLUSH and FSYNC return the first accumulated write or sync failure. RELEASE
+sends one CLOSE and invalidates the handle, even on failure. Publication still
+requires the gateway dirty-handle and failure checks.
