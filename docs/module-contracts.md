@@ -541,3 +541,11 @@ using `go test -tags drive9_fuse -count=1 -run '^TestPrivateKernelMount$' ./inte
 The fixture uses a child PID/mount/network/IPC namespace, real adapter,
 and simulated repository. It checks parent mount visibility, kernel
 flags, root stat and mkdir in both modes. It does not run Git or TiDB.
+
+After the device closes, the CGO-disabled Linux init must pivot into the
+runtime bind and detach the old root. It sets no_new_privs across Go
+threads, clears supplementary groups, changes real, effective and saved
+IDs and verifies that effective, permitted and inheritable capabilities
+are empty. Failures are terminal. The kernel fixture also checks that
+/proc, /dev/fuse and the old runtime path are absent inside the image
+and that the private temporary directory remains writable.

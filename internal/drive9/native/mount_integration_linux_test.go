@@ -110,7 +110,15 @@ func TestPrivateKernelMount(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer p.Stop()
+			defer func() {
+				cancel()
+				p.Stop()
+				select {
+				case <-p.Done():
+				case <-time.After(5 * time.Second):
+					t.Error("adapter did not drain")
+				}
+			}()
 			if _, err := input.Write([]byte{1}); err != nil {
 				t.Fatal(err)
 			}
@@ -187,20 +195,25 @@ func TestMountInitFixture(t *testing.T) {
 	if _, err := io.ReadFull(os.Stdin, start[:]); err != nil || start[0] != 1 {
 		t.Fatal("start", err)
 	}
-	if err := syscall.Setgroups(nil); err != nil {
+	if err := s.enterRuntime(); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Setgid(int(s.GID)); err != nil {
-		t.Fatal(err)
+	for _, p := range []string{"/proc", "/dev/fuse", gitRoot} {
+		if _, err := os.Lstat(p); !errors.Is(err, unix.ENOENT) {
+			t.Fatal("unexpected runtime path", p, err)
+		}
 	}
-	if err := syscall.Setuid(int(s.UID)); err != nil {
-		t.Fatal(err)
+	if err := os.Mkdir("/outside", 0700); err == nil {
+		t.Fatal("runtime writable")
 	}
-	info, err := os.Stat(gitRoot + "/repo.git")
+	if err := os.Mkdir("/tmp/private", 0700); err != nil {
+		t.Fatal("private scratch", err)
+	}
+	info, err := os.Stat("/repo.git")
 	if err != nil || !info.IsDir() {
 		t.Fatal("root stat", err)
 	}
-	err = os.Mkdir(gitRoot+"/repo.git/write", 0700)
+	err = os.Mkdir("/repo.git/write", 0700)
 	if s.Writable == 0 && !errors.Is(err, unix.EROFS) || s.Writable == 1 && err != nil {
 		t.Fatal("mkdir", err)
 	}

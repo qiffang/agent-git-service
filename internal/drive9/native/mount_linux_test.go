@@ -64,3 +64,14 @@ func TestRejectMountBeforePropagation(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeRejectsRootIdentity(t *testing.T) {
+	for _, s := range []mountSpec{{UID: 0, GID: 1}, {UID: 1, GID: 0}, {UID: ^uint32(0), GID: 1}, {UID: 1, GID: ^uint32(0)}} {
+		if err := s.enterRuntime(); err != unix.EPERM {
+			t.Fatal(err)
+		}
+		if err := s.checkIdentity(); err != unix.EPERM {
+			t.Fatal(err)
+		}
+	}
+}
