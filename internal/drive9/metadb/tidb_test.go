@@ -53,7 +53,10 @@ func TestTiDBAdmission(t *testing.T) {
 			q    string
 			args []any
 		}{
-			{ownerSpace, []any{k.tenant, fs, "gs1"}}, {lockOwner, []any{k.tenant, fs, "gs1"}}, {incrementUser, []any{2, k.tenant, fs, "user", 1}},
+			{lookupRepo, []any{k.tenant, fs, "gs1", "demo"}},
+			{finishRepo, []any{true, k.tenant, fs, "gs1", "demo", 1, 11, "create:op", false}},
+			{retryRepo, []any{"create:retry", k.tenant, fs, "gs1", "demo", 1, 11, "create:op", false}},
+			{ownerSpace, []any{k.tenant, fs, "gs1"}}, {lockOwner, []any{k.tenant, fs, "gs1"}}, {incrementSequence, []any{2, k.tenant, fs, "user", 1}},
 			{lockMarker, []any{k.tenant, fs}}, {lockSequence, []any{k.tenant, fs, "user"}}, {lockWake, []any{k.tenant, fs, bucketFor(scope{k.tenant, fs})}},
 			{moveMarker, []any{2, k.tenant, fs, 1}}, {tombReceipt, []any{k.tenant, fs, "tombstone:test"}},
 			{gate, []any{k.tenant, fs, 0}}, {lockGate, []any{k.tenant, fs, 0}}, {advance, []any{2, false, k.tenant, fs, 0}},
@@ -250,9 +253,57 @@ func TestTiDBOwner(t *testing.T) {
 	}
 	close(begin)
 	wg.Wait()
+	var attempts [2]*discovery
+	startRepo := make(chan struct{})
+	for i, a := range replicas {
+		r := makeStart([]string{"a", "b"}[i])
+		route, err := gateway.OwnerDiscovery(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := &discovery{a: a, start: r, epoch: 1, k: scope{tenant, "ws"}, route: route}
+		attempts[i] = d
+		wg.Go(func() {
+			<-startRepo
+			if err := d.reserve(ctx); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	close(startRepo)
+	wg.Wait()
+	first, second := attempts[0], attempts[1]
+	if !first.creating {
+		first, second = second, first
+	}
+	if !first.creating || second.creating || first.current != second.current || first.current.id != 1 || first.current.ready {
+		t.Fatal(first.current, second.current)
+	}
+	if e := second.transition(ctx, false); e != nil {
+		t.Fatal(e)
+	}
+	if e := first.transition(ctx, true); !errors.Is(e, errState) {
+		t.Fatal("stale attempt", e)
+	}
+	if e := second.transition(ctx, true); e != nil {
+		t.Fatal(e)
+	}
 	for _, fs := range []string{"ws", "other"} {
 		e := replicas[0].run(ctx, scope{tenant, fs}, func(ctx context.Context, tx *sql.Tx) error {
 			var n int64
+			if e := tx.QueryRowContext(ctx, lockSequence, tenant, fs, "repo").Scan(&n); e != nil {
+				return e
+			}
+			if fs == "ws" && n != 2 || fs == "other" && n != 1 {
+				return errState
+			}
+			var ready bool
+			var id, gen int64
+			var op string
+			err := tx.QueryRowContext(ctx, lookupRepo, tenant, fs, "gs1", "demo").Scan(&id, &op, &ready, &gen)
+			if fs == "ws" && (err != nil || !ready || id != 1 || gen != 3 || op != second.current.op) || fs == "other" && !errors.Is(err, sql.ErrNoRows) {
+				return errState
+			}
 			if e := tx.QueryRowContext(ctx, lockSequence, tenant, fs, "user").Scan(&n); e != nil {
 				return e
 			}

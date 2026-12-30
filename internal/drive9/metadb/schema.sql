@@ -50,3 +50,12 @@ CREATE TABLE ags_owner_spaces (
  user_id BIGINT NOT NULL, enabled BOOLEAN NOT NULL,
  PRIMARY KEY (tenant_id,fs_id,space_id)
 );
+CREATE TABLE ags_repo_reservations (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ space_id VARBINARY(255) NOT NULL, repo_name VARBINARY(63) NOT NULL,
+ fs_generation BIGINT NOT NULL, repo_id BIGINT NOT NULL,
+ creation_op VARBINARY(128) NOT NULL, ready BOOLEAN NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,space_id,repo_name),
+ UNIQUE KEY by_repo (tenant_id,fs_id,repo_id),
+ UNIQUE KEY by_creation (tenant_id,fs_id,creation_op)
+);

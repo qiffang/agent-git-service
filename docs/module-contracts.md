@@ -398,3 +398,22 @@ and the configured regional backend. Only a confirmed commit without ref
 statuses permits marking the same reservation ready. On confirmed abort,
 retain the ID for a new authorized attempt. Keep the reservation pending
 on any ambiguity. This lookup never mutates metadata or retries BindRepo.
+
+### First owner push discovery
+
+OpenOwnerDiscovery is for authorized owner receive-pack discovery only.
+The action policy must cover the exact target, including creation for a
+missing name. A workspace-local counter serializes absent names. Recheck
+the name after locking the counter, insert a pending reservation and
+advance the counter in one transaction. The immutable ID is shared by
+all attempts. Only the creator binds writable with initial HEAD main.
+After a successful bind, confirm the same pending ID and operation under
+the current permission gate before returning the session.
+
+On another discovery, query the original creation outside transactions.
+A committed result permits a read-only bind after marking ready. An
+aborted result permits swapping the pending operation for a new creation
+ID without changing the repo ID. An unknown or expired result holds the
+reservation. Concurrent changes invalidate stale transitions. Recovery
+is request-driven here. Background reconciliation, migration of existing
+names, production authorization and listener wiring remain outstanding.

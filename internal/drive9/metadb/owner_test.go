@@ -16,6 +16,8 @@ import (
 )
 
 type ownerRows struct {
+	repoNext                            int64
+	repo                                reservation
 	epoch, next, user, owner, genOffset int64
 	enabled                             bool
 	session                             string
@@ -41,7 +43,19 @@ func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) 
 		return &row{data: []driver.Value{d.user}, done: d.user == 0}, nil
 	case pinned:
 		return &row{data: []driver.Value{d.user}, done: d.session != a[2].Value}, nil
+	case lookupRepo:
+		if a[2].Value != "gs1" || a[3].Value != "demo" {
+			f.t.Fatal("route")
+		}
+		return &row{data: []driver.Value{d.repo.id, d.repo.op, d.repo.ready, int64(3)}, done: d.repo.id == 0}, nil
 	case lockSequence:
+		if a[2].Value == "repo" && f.locks == 1 {
+			if f.fail == "peerRepo" {
+				d.repo = reservation{id: 11, op: "create:peer"}
+				d.repoNext = 12
+			}
+			return &row{data: []driver.Value{d.repoNext}}, nil
+		}
 		if f.locks != 1 || a[2].Value != "user" {
 			f.t.Fatal("sequence order")
 		}
@@ -58,7 +72,25 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 		f.t.Fatal("write without gate")
 	}
 	switch q {
-	case incrementUser:
+	case insertRepo:
+		if d.repo.id != 0 || a[2].Value != "gs1" || a[3].Value != "demo" || a[4].Value != int64(3) || a[7].Value != false {
+			f.t.Fatal("insert repo")
+		}
+		d.repo = reservation{id: a[5].Value.(int64), op: a[6].Value.(string)}
+	case finishRepo, retryRepo:
+		if a[3].Value != "gs1" || a[4].Value != "demo" || a[5].Value != int64(3) || a[6].Value != d.repo.id || a[7].Value != d.repo.op || a[8].Value != d.repo.ready {
+			return driver.RowsAffected(0), nil
+		}
+		if q == finishRepo {
+			d.repo.ready = a[0].Value.(bool)
+		} else {
+			d.repo.op = a[0].Value.(string)
+		}
+	case incrementSequence:
+		if a[3].Value == "repo" && a[4].Value == d.repoNext && a[0].Value == d.repoNext+1 {
+			d.repoNext++
+			break
+		}
 		if a[3].Value != "user" || a[4].Value != d.next || a[0].Value != d.next+1 {
 			f.t.Fatal("sequence")
 		}
@@ -159,7 +191,7 @@ func TestOwnerEnrollment(t *testing.T) {
 	}
 }
 func TestOwnerEnrollmentRefusals(t *testing.T) {
-	for _, name := range []string{"deny", "outage", "revoke", "missing", "overflow", "clone", "mismatch", "disabled", "replay", "no policy", incrementUser, insertOwner, claim, insertSubject} {
+	for _, name := range []string{"deny", "outage", "revoke", "missing", "overflow", "clone", "mismatch", "disabled", "replay", "no policy", incrementSequence, insertOwner, claim, insertSubject} {
 		t.Run(name, func(t *testing.T) {
 			s, f := fixture(t, name)
 			d := &ownerRows{epoch: 7, next: 9}

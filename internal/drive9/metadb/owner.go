@@ -101,7 +101,7 @@ func reserveOwner(ctx context.Context, tx *sql.Tx, k scope, sub gateway.Subject,
 			return 0, false, errState
 		}
 		user = next
-		if e := exactlyOne(tx.ExecContext(ctx, incrementUser, next+1, k.tenant, k.fs, "user", next)); e != nil {
+		if e := exactlyOne(tx.ExecContext(ctx, incrementSequence, next+1, k.tenant, k.fs, "user", next)); e != nil {
 			return 0, false, e
 		}
 	} else if user <= 0 || user >= next {

@@ -347,11 +347,15 @@ func TestGuard(t *testing.T) {
 			offset int
 			args   []any
 		}{
+			{lookupRepo, true, 0, []any{"t", "ws", "gs1", "demo"}},
+			{insertRepo, false, 0, []any{"t", "ws", "gs1", "demo", 3, 11, "create:op", false}},
+			{retryRepo, false, 1, []any{"create:retry", "t", "ws", "gs1", "demo", 3, 11, "create:op", false}},
+			{finishRepo, false, 1, []any{true, "t", "ws", "gs1", "demo", 3, 11, "create:op", false}},
 			{ownerSpace, true, 0, []any{"t", "ws", "gs1"}},
 			{lockOwner, true, 0, []any{"t", "ws", "gs1"}},
 			{insertOwner, false, 0, []any{"t", "ws", "gs1", 3, 9, true}},
 			{insertSubject, false, 0, []any{"t", "ws", "workspace_owner", "drive9_owner:ws", 9, 3}},
-			{incrementUser, false, 1, []any{10, "t", "ws", "user", 9}},
+			{incrementSequence, false, 1, []any{10, "t", "ws", "user", 9}},
 		} {
 			for i := -1; i < 2; i++ {
 				args := append([]any(nil), test.args...)
@@ -402,7 +406,7 @@ func TestOpenSettings(t *testing.T) {
 }
 
 func TestAuditShape(t *testing.T) {
-	for _, q := range []string{ownerSpace, lockOwner, insertSubject, insertOwner, incrementUser, gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
+	for _, q := range []string{ownerSpace, lockOwner, insertSubject, insertOwner, incrementSequence, gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
 		if audit(q) != nil {
 			t.Error(q)
 		}

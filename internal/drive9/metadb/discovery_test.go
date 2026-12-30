@@ -1,0 +1,127 @@
+package metadb
+
+import (
+	"context"
+	"errors"
+	"math"
+	"testing"
+
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
+	"github.com/ngaut/agent-git-service/internal/drive9/receive"
+	"google.golang.org/grpc"
+)
+
+type creationBackend struct {
+	pb.Drive9GitBackendClient
+	t        *testing.T
+	expected string
+	outcome  pb.OperationOutcome
+	calls    int
+}
+
+func (b *creationBackend) QueryOperationResult(_ context.Context, r *pb.QueryOperationResultRequest, _ ...grpc.CallOption) (*pb.QueryOperationResultResponse, error) {
+	b.calls++
+	if r.OpId != b.expected || r.FsId != "ws" || r.TenantId != "t" || r.FsGeneration != 3 {
+		b.t.Fatal(r)
+	}
+	return &pb.QueryOperationResultResponse{Outcome: b.outcome}, nil
+}
+func creationSetup(t *testing.T) (*discovery, *fake, *pb.SessionStart, *creationBackend) {
+	s, f := fixture(t, "")
+	f.owner = &ownerRows{epoch: 7, next: 9, repoNext: 11}
+	a, _ := s.WithPolicy(&enrollmentPolicy{fake: f})
+	start := ownerStart()
+	if _, e := a.Admit(t.Context(), start); e != nil {
+		t.Fatal(e)
+	}
+	server, e := gateway.New("test", a, func(context.Context, *gateway.Operation) error { return nil })
+	if e != nil {
+		t.Fatal(e)
+	}
+	b := &creationBackend{t: t, expected: "create:old"}
+	return &discovery{a: a, server: server, backend: b}, f, start, b
+}
+
+func TestCreationReservation(t *testing.T) {
+	for _, tc := range []string{"new", "ready", "commit", "abort", "unknown", "peerRepo", "stale", "revoke", "overflow", "invalid", "clone", "same attempt", insertRepo, incrementSequence, retryRepo, finishRepo} {
+		t.Run(tc, func(t *testing.T) {
+			d, f, start, b := creationSetup(t)
+			ctx := t.Context()
+			f.fail = tc
+			row := f.owner
+			calls := 0
+			switch tc {
+			case "ready", "commit", "abort", "unknown", "same attempt", retryRepo, finishRepo:
+				row.repo = reservation{id: 10, op: b.expected, ready: tc == "ready"}
+				if !row.repo.ready {
+					calls = 1
+				}
+				b.outcome = pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED
+				switch tc {
+				case "same attempt":
+					row.repo.op = "create:op"
+					b.expected = row.repo.op
+					fallthrough
+				case "abort", retryRepo:
+					b.outcome = pb.OperationOutcome_OPERATION_OUTCOME_ABORTED
+				case "unknown":
+					b.outcome = pb.OperationOutcome_OPERATION_OUTCOME_UNKNOWN
+				}
+			case "invalid":
+				row.repo = reservation{id: 10, op: "bad"}
+			case "overflow":
+				row.repoNext = math.MaxInt64
+			case "clone":
+				start.HttpRequest.RawQuery = "service=git-upload-pack"
+			case "peerRepo":
+				calls = 1
+				b.expected = "create:peer"
+				b.outcome = pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED
+			}
+			before := *row
+			req, e := d.ResolveRepository(ctx, start, 7, 1)
+			if b.calls != calls {
+				t.Fatal(b.calls)
+			}
+			switch tc {
+			case "new", "stale", "revoke", "abort":
+				if e != nil || !req.CreateIfMissing || req.Mode != pb.AccessMode_ACCESS_MODE_READ_WRITE || req.OpId != "create:op" || req.DefaultBranch != "refs/heads/main" || row.repo.ready || row.repo.op != req.OpId {
+					t.Fatal(req, e, row)
+				}
+				if tc == "abort" {
+					if req.RepoId != "10" || row.repoNext != 11 {
+						t.Fatal(row)
+					}
+				} else if req.RepoId != "11" || row.repoNext != 12 {
+					t.Fatal(row)
+				}
+				if tc == "stale" {
+					row.repo.op = "create:other"
+				}
+				if tc == "revoke" {
+					row.epoch++
+				}
+				e = d.transition(ctx, true)
+				if tc == "stale" || tc == "revoke" {
+					if e == nil || row.repo.ready {
+						t.Fatal(e, row)
+					}
+				} else if e != nil || !row.repo.ready {
+					t.Fatal(e, row)
+				}
+			case "ready", "commit", "peerRepo":
+				if e != nil || req.CreateIfMissing || req.Mode != pb.AccessMode_ACCESS_MODE_READ_ONLY || !row.repo.ready || tc != "peerRepo" && req.RepoId != "10" || tc == "peerRepo" && req.RepoId != "11" {
+					t.Fatal(req, e, row)
+				}
+			default:
+				if e == nil || req != nil || *row != before {
+					t.Fatal(req, e, row)
+				}
+				if (tc == "unknown" || tc == "same attempt") && !errors.Is(e, receive.ErrUnknown) {
+					t.Fatal(e)
+				}
+			}
+		})
+	}
+}

@@ -1,0 +1,181 @@
+package metadb
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
+	"github.com/ngaut/agent-git-service/internal/drive9/receive"
+	"github.com/ngaut/agent-git-service/internal/gitstore"
+)
+
+type reservation struct {
+	id    int64
+	op    string
+	ready bool
+}
+
+type discovery struct {
+	a        *Authority
+	server   *gateway.Server
+	backend  pb.Drive9GitBackendClient
+	start    *pb.SessionStart
+	epoch    uint64
+	route    gateway.SmartRequest
+	k        scope
+	current  reservation
+	creating bool
+}
+
+// OpenOwnerDiscovery is only for owner push discovery. The caller must
+// close the returned session. An ambiguous bind leaves its reservation
+// pending so the next authorized discovery can query the original result.
+func (a *Authority) OpenOwnerDiscovery(ctx context.Context, op *gateway.Operation, s *gateway.Server, client pb.Drive9GitBackendClient) (*gitstore.RepoSession, error) {
+	if a == nil || op == nil || s == nil || client == nil {
+		return nil, errState
+	}
+	d := &discovery{a: a, server: s, backend: client}
+	session, e := op.Repository(ctx, d, pb.RepoSlot_REPO_SLOT_PRIMARY)
+	if e != nil {
+		return nil, e
+	}
+	if d.creating {
+		if e = d.transition(ctx, true); e != nil {
+			return nil, errors.Join(e, session.Close())
+		}
+	}
+	return session, nil
+}
+
+func (d *discovery) ResolveRepository(ctx context.Context, start *pb.SessionStart, epoch uint64, slot pb.RepoSlot) (*pb.BindRepoRequest, error) {
+	route, e := gateway.OwnerDiscovery(start)
+	if e != nil || slot != pb.RepoSlot_REPO_SLOT_PRIMARY || d.start != nil {
+		return nil, gateway.ErrDenied
+	}
+	d.route, d.start, d.epoch = route, start, epoch
+	d.k = scope{start.Scope.TenantId, start.Scope.FsId}
+	if e = d.reserve(ctx); e != nil {
+		return nil, e
+	}
+	if !d.current.ready && !d.creating {
+		outcome, e := d.server.RecoverCreation(ctx, d, d.backend)
+		if e != nil {
+			return nil, e
+		}
+		if e = d.transition(ctx, outcome == pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED); e != nil {
+			return nil, e
+		}
+	}
+	b := &pb.BindRepoRequest{Slot: slot, Space: route.Space, RepoName: route.Repo, RepoId: strconv.FormatInt(d.current.id, 10), Mode: pb.AccessMode_ACCESS_MODE_READ_ONLY}
+	if d.creating {
+		b.CreateIfMissing = true
+		b.Mode = pb.AccessMode_ACCESS_MODE_READ_WRITE
+		b.DefaultBranch = "refs/heads/main"
+		b.OpId = d.current.op
+	}
+	return b, nil
+}
+
+func (d *discovery) PendingCreation(ctx context.Context) (*pb.QueryOperationResultRequest, error) {
+	if e := d.a.Check(ctx, d.start, d.epoch); e != nil {
+		return nil, e
+	}
+	return &pb.QueryOperationResultRequest{TenantId: d.k.tenant, FsId: d.k.fs, FsGeneration: d.start.Scope.FsGeneration, OpId: d.current.op}, nil
+}
+
+func (d *discovery) gated(ctx context.Context, fn func(context.Context, *sql.Tx) error) error {
+	if e := d.a.Check(ctx, d.start, d.epoch); e != nil {
+		return e
+	}
+	return d.a.run(ctx, d.k, func(ctx context.Context, tx *sql.Tx) error {
+		v, e := readState(tx.QueryRowContext(ctx, lockGate, d.k.tenant, d.k.fs, shardFor(d.start.OpId)))
+		if e != nil {
+			return e
+		}
+		if v.deleted || v.generation != d.start.Scope.FsGeneration || uint64(v.epoch) != d.epoch || d.start.Limits.DeadlineUnixMs <= time.Now().UnixMilli() {
+			return gateway.ErrDenied
+		}
+		return fn(ctx, tx)
+	})
+}
+
+func (d *discovery) lookup(ctx context.Context, tx *sql.Tx) error {
+	var gen int64
+	r := &d.current
+	if e := tx.QueryRowContext(ctx, lookupRepo, d.k.tenant, d.k.fs, d.route.Space, d.route.Repo).Scan(&r.id, &r.op, &r.ready, &gen); e != nil {
+		return e
+	}
+	op, e := gateway.CreationID(strings.TrimPrefix(r.op, "create:"))
+	if gen != d.start.Scope.FsGeneration || r.id < 1 || e != nil || op != r.op {
+		return errState
+	}
+	return nil
+}
+
+func (d *discovery) reserve(ctx context.Context) error {
+	return d.gated(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if e := d.lookup(ctx, tx); !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
+		// Serialize only absent names. READ COMMITTED observes the winner
+		// after waiting for the workspace counter.
+		var next int64
+		if e := tx.QueryRowContext(ctx, lockSequence, d.k.tenant, d.k.fs, "repo").Scan(&next); e != nil {
+			return e
+		}
+		if e := d.lookup(ctx, tx); !errors.Is(e, sql.ErrNoRows) {
+			if e == nil && d.current.id >= next {
+				return errState
+			}
+			return e
+		}
+		if next < 1 || next == math.MaxInt64 {
+			return errState
+		}
+		op, e := gateway.CreationID(d.start.OpId)
+		if e != nil {
+			return e
+		}
+		if e = exactlyOne(tx.ExecContext(ctx, incrementSequence, next+1, d.k.tenant, d.k.fs, "repo", next)); e != nil {
+			return e
+		}
+		if e = exactlyOne(tx.ExecContext(ctx, insertRepo, d.k.tenant, d.k.fs, d.route.Space, d.route.Repo, d.start.Scope.FsGeneration, next, op, false)); e != nil {
+			return e
+		}
+		d.current = reservation{id: next, op: op}
+		d.creating = true
+		return nil
+	})
+}
+
+// Only the exact pending attempt can change state. A stale recovery
+// loses the compare-and-swap and must not send another creation bind.
+func (d *discovery) transition(ctx context.Context, committed bool) error {
+	q := finishRepo
+	var value any = true
+	r := d.current
+	if !committed {
+		op, e := gateway.CreationID(d.start.OpId)
+		if e != nil || op == r.op {
+			return receive.ErrUnknown
+		}
+		q, value = retryRepo, op
+	}
+	e := d.gated(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return exactlyOne(tx.ExecContext(ctx, q, value, d.k.tenant, d.k.fs, d.route.Space, d.route.Repo, d.start.Scope.FsGeneration, r.id, r.op, false))
+	})
+	if e == nil {
+		d.creating = !committed
+		d.current.ready = committed
+		if !committed {
+			d.current.op = value.(string)
+		}
+	}
+	return e
+}
