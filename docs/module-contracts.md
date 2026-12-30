@@ -531,8 +531,14 @@ To check compatibility against a trusted Drive9 checkout, run
 `DRIVE9_FS_CHECKOUT=/absolute/path/to/fs go test -count=1 -race ./internal/drive9/gateway -run TestDrive9Peer`.
 The peer runs as a separate Go process with that checkout's module and
 uses its receive-pack parser, signer and gRPC client. The test exercises
-a deletion command without a pack on loopback. Admission, repository
-binding and stat replies are fixtures. It performs no publication or SQL.
+a deletion command without a pack, discovery, upload and cancellation.
+Real Git and the compiled proc-receive hook also process a pack on a
+temporary bare repository. For the same two updates, a fixture permits
+topic and denies main. Check one submitted update and mixed statuses for
+ordinary push, zero updates and two denials for atomic push, and a stream
+abort without HTTP status for an unknown empty publication. Admission,
+policy, binding, stat and publication replies are fixtures. This test does
+not exercise Drive9 storage, object cleanup, FUSE or SQL.
 
 NewRoot constructs a single pre-bound FUSE tree. The caller budgets the
 total bytes of distinct opaque identity keys, including the root, separately

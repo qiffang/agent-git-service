@@ -49,6 +49,19 @@ func checkDiscoveryFiles(ctx context.Context, op *Operation) error {
 	return op.WriteBody([]byte("discovery"), true)
 }
 
+type peerBranchPolicy struct{ policy }
+
+func (peerBranchPolicy) AuthorizeRefs(_ context.Context, _ *pb.SessionStart, _ uint64, _, _ string, updates []receive.Update) (map[receive.Update]RefDecision, error) {
+	decisions := make(map[receive.Update]RefDecision, len(updates))
+	for _, u := range updates {
+		decisions[u] = RejectRef
+		if u.Ref == "refs/heads/topic" {
+			decisions[u] = RequireFastForward
+		}
+	}
+	return decisions, nil
+}
+
 // Separate processes avoid registering two copies of ags.v1 in one Go binary.
 func TestDrive9Peer(t *testing.T) {
 	root := os.Getenv("DRIVE9_FS_CHECKOUT")
@@ -72,8 +85,8 @@ func TestDrive9Peer(t *testing.T) {
 		if op.start.HttpRequest.Path == "/space/repo.git/git-upload-pack" {
 			return checkPeerUpload(ctx, op, dir)
 		}
-		if op.start.OpId == "pack" || op.start.OpId == "pack_e" || op.start.OpId == "pack_f" {
-			return op.pushHTTP(ctx, policy{"repo"}, testNativePool(), readGroup{}, ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 4096}, peerPush(dir, socket))
+		if strings.HasPrefix(op.start.OpId, "pack_") {
+			return op.pushHTTP(ctx, peerBranchPolicy{policy{"repo"}}, testNativePool(), readGroup{}, ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 4096}, peerPush(dir, socket))
 		}
 		p, e := op.Push(ctx, policy{"repo"})
 		if e != nil {
@@ -117,7 +130,7 @@ func TestDrive9Peer(t *testing.T) {
 	if b, e := exec.CommandContext(ctx, "git", "-C", repo, "for-each-ref").Output(); e != nil || len(b) != 0 {
 		t.Fatal("Git changed refs outside publisher", e)
 	}
-	if a.admitted.Load() != 6 {
+	if a.admitted.Load() != 9 {
 		t.Fatal("unexpected admission count")
 	}
 }

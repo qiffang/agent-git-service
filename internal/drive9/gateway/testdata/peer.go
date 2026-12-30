@@ -30,7 +30,7 @@ func main() {
 	conn, client, e := git.DialAGSGateway(os.Args[1], git.AGSTLSOptions{})
 	check(e)
 	defer conn.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	line := strings.Repeat("1", 40) + " " + strings.Repeat("0", 40) + " refs/heads/main\x00report-status-v2 atomic delete-refs\n"
 	raw := fmt.Sprintf("%04x%s0000", len(line)+4, line)
@@ -113,9 +113,12 @@ func main() {
 	_, e = stream.Recv()
 	require(e == io.EOF)
 	checkUpload(ctx, client, start.Scope, start.Limits)
-	checkPack(ctx, client, start.Scope, start.Limits, "e", "invalid_request_body")
-	checkPack(ctx, client, start.Scope, start.Limits, "f", "payload_too_large")
-	checkPack(ctx, client, start.Scope, start.Limits, "d", "")
+	checkPack(ctx, client, start.Scope, start.Limits, "e", "invalid_request_body", "single")
+	checkPack(ctx, client, start.Scope, start.Limits, "f", "payload_too_large", "single")
+	checkPack(ctx, client, start.Scope, start.Limits, "d", "", "single")
+	checkPack(ctx, client, start.Scope, start.Limits, "1", "", "mixed")
+	checkPack(ctx, client, start.Scope, start.Limits, "2", "", "atomic")
+	checkPack(ctx, client, start.Scope, start.Limits, "3", "", "unknown")
 }
 
 func checkUpload(ctx context.Context, client git.AGSGatewayClient, scope *pb.WorkspaceScope, limits *pb.SessionLimits) {
@@ -157,13 +160,22 @@ func checkUpload(ctx context.Context, client git.AGSGatewayClient, scope *pb.Wor
 	require(e == io.EOF)
 }
 
-func checkPack(ctx context.Context, client git.AGSGatewayClient, scope *pb.WorkspaceScope, limits *pb.SessionLimits, digit, cancelReason string) {
+func checkPack(ctx context.Context, client git.AGSGatewayClient, scope *pb.WorkspaceScope, limits *pb.SessionLimits, digit, cancelReason, mode string) {
 	pack, e := os.ReadFile(os.Args[2])
 	check(e)
 	require(strings.HasPrefix(string(pack), "PACK"))
 	old, oid, ref := strings.Repeat("0", 40), os.Args[3], "refs/heads/topic"
-	line := old + " " + oid + " " + ref + "\x00report-status-v2 atomic\n"
-	raw := fmt.Sprintf("%04x%s0000", len(line)+4, line) + string(pack)
+	packet := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
+	atomic := mode != "mixed"
+	caps := "report-status-v2"
+	if atomic {
+		caps += " atomic"
+	}
+	prefix := packet(old + " " + oid + " " + ref + "\x00" + caps + "\n")
+	if mode != "single" {
+		prefix += packet(old + " " + oid + " refs/heads/main\n")
+	}
+	raw := prefix + "0000" + string(pack)
 	req, e := http.NewRequest("POST", "http://localhost/space/repo.git/git-receive-pack", strings.NewReader(raw))
 	check(e)
 	peek, intent, code, msg := git.FreezeReceivePack(req, 4096)
@@ -182,11 +194,10 @@ func checkPack(ctx context.Context, client git.AGSGatewayClient, scope *pb.Works
 	stream, e := client.Handle(signed)
 	check(e)
 	next := func() *pb.AGSFrame { f, e := stream.Recv(); check(e); return f }
-	start := &pb.SessionStart{ProtocolVersion: 1, SessionId: id, OpId: "pack", Scope: scope, Limits: limits,
+	start := &pb.SessionStart{ProtocolVersion: 1, SessionId: id, OpId: "pack_" + digit, Scope: scope, Limits: limits,
 		Principal:   &pb.VerifiedPrincipal{SubjectType: "workspace_owner", SubjectId: "drive9_owner:ws", Space: "space", AllowedActions: []string{"read", "write"}},
 		HttpRequest: &pb.HttpRequestMeta{Method: "POST", Path: req.URL.Path, ContentLength: int64(len(data)), HasBody: true, Headers: map[string]*pb.HeaderValues{"Content-Type": {Values: []string{"application/x-git-receive-pack-request"}}}}, PushIntent: intent}
 	if cancelReason != "" {
-		start.OpId = "pack_" + digit
 		start.HttpRequest.ContentLength = -1
 	}
 	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_Start{Start: start}}))
@@ -218,14 +229,36 @@ func checkPack(ctx context.Context, client git.AGSGatewayClient, scope *pb.Works
 	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_HttpBody{HttpBody: &pb.HttpBodyChunk{Data: data[split:], Eof: true}}}))
 	q := next().GetFsRequest()
 	op := q.GetPublishRefs()
-	require(op.GetSource() == "proc_receive" && op.Atomic && len(op.Updates) == 1 && q.MutSeq == 1 && q.Slot == b.Slot && q.ReqSeq > b.ReqSeq)
-	u := op.Updates[0]
-	require(u.RefName == ref && u.OldOid == old && u.NewOid == oid)
-	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_FsResponse{FsResponse: &pb.FsResponse{ReqSeq: q.ReqSeq, MutSeq: q.MutSeq, RefStatuses: []*pb.RefPublishStatus{{RefName: ref, Ok: true, CommittedOid: oid}}}}}))
+	require(op.GetSource() == "proc_receive" && op.Atomic == atomic && q.MutSeq == 1 && q.Slot == b.Slot && q.ReqSeq > b.ReqSeq)
+	reply := &pb.FsResponse{ReqSeq: q.ReqSeq, MutSeq: q.MutSeq}
+	expected := packet("unpack ok\n")
+	if mode == "atomic" || mode == "unknown" {
+		require(len(intent.Refs) == 2 && len(op.Updates) == 0)
+		expected += packet("ng " + ref + " denied\n")
+		if mode == "unknown" {
+			reply.ErrorCode = "ERR_COMMIT_UNKNOWN"
+		}
+	} else {
+		require(len(op.Updates) == 1)
+		u := op.Updates[0]
+		require(u.RefName == ref && u.OldOid == old && u.NewOid == oid && !u.AllowNonFf)
+		reply.RefStatuses = []*pb.RefPublishStatus{{RefName: ref, Ok: true, CommittedOid: oid}}
+		expected += packet("ok " + ref + "\n")
+	}
+	if mode != "single" {
+		require(len(intent.Refs) == 2 && intent.Refs[1].RefName == "refs/heads/main")
+		expected += packet("ng refs/heads/main denied\n")
+	}
+	check(stream.Send(&pb.ServerFrame{Payload: &pb.ServerFrame_FsResponse{FsResponse: reply}}))
+	if mode == "unknown" {
+		f, err := stream.Recv()
+		require(f == nil && status.Code(err) == codes.Aborted)
+		return
+	}
 	head := next().GetHttpResponseHead()
 	require(head.GetStatusCode() == 200 && head.Headers["Content-Type"].Values[0] == "application/x-git-receive-pack-result")
 	ch := next().GetHttpResponseChunk()
-	require(ch.GetEof() && string(ch.Data) == "000eunpack ok\n0018ok refs/heads/topic\n0000")
+	require(ch.GetEof() && string(ch.Data) == expected+"0000")
 	require(next().GetFinish().GetCompleted())
 	_, e = stream.Recv()
 	require(e == io.EOF)
