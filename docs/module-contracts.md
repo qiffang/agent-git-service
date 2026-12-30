@@ -602,7 +602,7 @@ The digest correlates the two steps and does not authenticate a peer.
 Only standard streams reach the fixed Git HTTP command. Failure exits
 the helper. This entry point alone enables no gateway traffic.
 
-Linux RunRead owns the child stdin/stdout pipe ends and one /dev/fuse
+Linux Supervised.RunRead owns the child stdin/stdout pipe ends and one /dev/fuse
 descriptor. The caller must drain output concurrently and require a
 successful return before completing the HTTP response. Only a read-only
 primary attachment is accepted. The parent generates a fresh nonce,
@@ -622,11 +622,11 @@ bind request. Validate its write generation, then restrict the bound
 repository, Go filesystem and adapter launch to read-only access for
 the remaining GET. A subsequent receive-pack POST must bind separately.
 
-The test image also runs TestPrivateHTTP through RunRead, ags-init,
+The test image also runs TestPrivateHTTP through the low-level HTTP runner, ags-init,
 ags-fuse and Git's HTTP backend with a minimal simulated bare repository.
 It checks upload and receive discovery and protocol v2 ls-refs, including
 the observed HEAD read and absence of parent mounts after each operation.
-For receive-pack POST it invokes RunPush with delete-only commands,
+For receive-pack POST it uses the low-level runner with delete-only commands,
 checks both denial and acceptance against a simulated publisher and
 verifies the final report. No real Drive9 storage or pack writes are
 exercised by this fixture.
@@ -640,7 +640,7 @@ negotiation lengths are bounded. CGI output may stream before process exit,
 but final EOF requires successful input delivery, Git exit and group cleanup.
 On error abort the operation without attempting a second response.
 
-Native RunPush requires receive-pack POST, a writable primary attachment
+Native Supervised.RunPush requires receive-pack POST, a writable primary attachment
 and the operation's frozen Gate. Init record version 2 carries only this
 method. Its private Unix socket pair uses child FD 9 (close-on-exec).
 After entering the private root and dropping privileges, init accepts one
@@ -681,7 +681,16 @@ Stop new launches before cgroup.kill. Join all kill calls and reap children
 before removal. Only a complete cgroup.events with one populated 0 confirms
 an empty subtree. Missing controls, failed verification and removal failures
 must retain the slot. This check covers tasks only. Namespace, FUSE and
-pipe cleanup still require separate evidence. This helper is not wired
-into production. TestProcessLeaf runs only with AGS_TEST_CGROUP_PARENT
+pipe cleanup still require separate evidence. Linux Operation.ReadHTTP and Operation.PushHTTP wrap
+the caller's resource group with Pool.Supervise. The delegated parent
+must outlive the pool and all pending teardown. Construction checks for
+an empty leaf and exercises cgroup.kill before allowing the first launch.
+Both init and adapter use the same leaf. Stop serializes with Start of
+each command and closes launch admission before killing the group.
+Verify runs after the operation and all stop calls have joined. Failure
+to remove a busy leaf retains its handle for one final kill, verification
+and removal attempt. Permanent failure closes the handle and quarantines
+the slot. The base group must independently verify mounts and connections.
+The private mount fixture exercises the runner without cgroup accounting. TestProcessLeaf runs only with AGS_TEST_CGROUP_PARENT
 set to a dedicated writable test parent. It starts and kills a test child
 inside a newly created leaf.

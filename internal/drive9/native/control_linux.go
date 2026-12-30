@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -19,7 +20,7 @@ type processLeaf struct {
 }
 
 func newProcessLeaf(parent *os.File, r Resources) (*processLeaf, error) {
-	if parent == nil {
+	if parent == nil || r.MemoryBytes == 0 || r.Processes == 0 {
 		return nil, unix.EINVAL
 	}
 	var st unix.Statfs_t
@@ -37,9 +38,12 @@ func newProcessLeaf(parent *os.File, r Resources) (*processLeaf, error) {
 	if err == nil {
 		g.dir = os.NewFile(uintptr(fd), g.name)
 		err = configureLeaf(r, g.write, g.read)
+		if err == nil {
+			err = probeLeaf(g.read, g.write)
+		}
 	}
 	if err != nil {
-		return nil, errors.Join(err, g.remove())
+		return nil, errors.Join(err, g.remove(), g.closeDir())
 	}
 	return g, nil
 }
@@ -84,14 +88,58 @@ func (g *processLeaf) verify() error {
 	}
 	return checkEmpty(events)
 }
-func (g *processLeaf) remove() error {
-	var err error
-	if g.dir != nil {
-		err = g.dir.Close()
+
+func (g *processLeaf) closeDir() error {
+	if g.dir == nil {
+		return nil
 	}
-	err = errors.Join(err, unix.Unlinkat(int(g.parent.Fd()), g.name, unix.AT_REMOVEDIR))
-	if err != nil {
+	err := g.dir.Close()
+	g.dir = nil
+	return err
+}
+func (g *processLeaf) remove() error {
+	if g.name == "" {
+		return nil
+	}
+	if err := unix.Unlinkat(int(g.parent.Fd()), g.name, unix.AT_REMOVEDIR); err != nil {
+		return errors.Join(ErrResidual, err)
+	}
+	g.name = ""
+	if err := g.closeDir(); err != nil {
 		return errors.Join(ErrResidual, err)
 	}
 	return nil
+}
+
+// dispose owns the final retry. On permanent failure close the descriptor
+// and quarantine the reservation until the pod is replaced.
+func (g *processLeaf) dispose() error {
+	err := g.remove()
+	if errors.Is(err, unix.EBUSY) && g.dir != nil {
+		err = errors.Join(g.kill(), g.verify(), g.remove())
+	}
+	return errors.Join(err, g.closeDir())
+}
+
+// Supervise borrows the delegated parent for the full pool lifetime,
+// including delayed cleanup after a request returns.
+func (p *Pool) Supervise(parent *os.File, base Group) (*Supervised, error) {
+	if p == nil || parent == nil || base == nil {
+		return nil, unix.EINVAL
+	}
+	return &Supervised{base: base, create: func() (processControl, error) {
+		leaf, err := newProcessLeaf(parent, p.Reservation())
+		if err != nil {
+			return nil, err
+		}
+		return leaf, nil
+	}}, nil
+}
+
+func (g *processLeaf) launch(cmd *exec.Cmd) error {
+	if cmd.SysProcAttr == nil {
+		return unix.EINVAL
+	}
+	g.attach(cmd.SysProcAttr)
+	return cmd.Start()
 }

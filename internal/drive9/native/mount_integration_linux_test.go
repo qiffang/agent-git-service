@@ -336,11 +336,11 @@ func TestPrivateHTTP(t *testing.T) {
 					t.Fatal(err)
 				}
 				go func() {
-					done <- RunPush(ctx, tc.req, ep, launch, LaunchLimits{TmpBytes: 8 << 20, FileDescriptors: 128}, input, output, gate)
+					done <- runHTTP((*exec.Cmd).Start, ctx, tc.req, ep, launch, LaunchLimits{TmpBytes: 8 << 20, FileDescriptors: 128}, input, output, gate)
 				}()
 			} else {
 				go func() {
-					done <- RunRead(ctx, tc.req, ep, launch, LaunchLimits{TmpBytes: 8 << 20, FileDescriptors: 128}, input, output)
+					done <- runHTTP((*exec.Cmd).Start, ctx, tc.req, ep, launch, LaunchLimits{TmpBytes: 8 << 20, FileDescriptors: 128}, input, output, nil)
 				}()
 			}
 			stop := context.AfterFunc(ctx, func() { r.Close() })

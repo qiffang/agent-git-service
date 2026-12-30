@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -53,8 +54,7 @@ func TestProcessLeaf(t *testing.T) {
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestProcessLeaf$")
 	cmd.Env = []string{"AGS_LEAF_CHILD=1"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
-	g.attach(cmd.SysProcAttr)
-	if err := cmd.Start(); err != nil {
+	if err := g.launch(cmd); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
@@ -83,5 +83,40 @@ func TestProcessLeaf(t *testing.T) {
 			t.Fatal(ctx.Err())
 		case <-time.After(10 * time.Millisecond):
 		}
+	}
+}
+
+func TestRemoveRetriesWithOpenLeaf(t *testing.T) {
+	path := t.TempDir()
+	parent, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	dir, err := os.MkdirTemp(path, "leaf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &processLeaf{parent: parent, name: filepath.Base(dir), dir: d}
+	defer g.closeDir()
+	for name, data := range map[string]string{"cgroup.events": "populated 0\n", "cgroup.kill": ""} {
+		if err := os.WriteFile(dir+"/"+name, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !errors.Is(g.remove(), ErrResidual) || g.verify() != nil || g.kill() != nil {
+		t.Fatal("lost handle after failed removal")
+	}
+	for _, name := range []string{"cgroup.events", "cgroup.kill"} {
+		if err := os.Remove(dir + "/" + name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if g.remove() != nil || g.dir != nil || d.Fd() != ^uintptr(0) || g.remove() != nil {
+		t.Fatal("retry or duplicate close")
 	}
 }

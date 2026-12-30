@@ -56,3 +56,16 @@ func configureLeaf(r Resources, write func(string, string) error, read func(stri
 	}
 	return nil
 }
+
+// Probe the actual kill operation only on a freshly created, empty,
+// exclusively owned leaf. Reject unavailable controls before launch.
+func probeLeaf(read func(string) (string, error), write func(string, string) error) error {
+	events, err := read("cgroup.events")
+	if err != nil {
+		return err
+	}
+	if err = checkEmpty(events); err != nil {
+		return err
+	}
+	return write("cgroup.kill", "1")
+}

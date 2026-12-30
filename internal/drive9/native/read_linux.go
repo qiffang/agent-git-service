@@ -17,13 +17,13 @@ import (
 // RunRead consumes both child pipe ends, including on setup errors.
 // The caller must reserve capacity, drain stdout concurrently, and
 // independently verify cleanup before releasing the reservation.
-func RunRead(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, limits LaunchLimits, in, out *os.File) error {
-	return runHTTP(ctx, req, files, launch, limits, in, out, nil)
+func (g *Supervised) RunRead(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, limits LaunchLimits, in, out *os.File) error {
+	return runHTTP(g.launch, ctx, req, files, launch, limits, in, out, nil)
 }
 
 // RunPush requires a live Gate. Spool stdout privately until Gate.Report
 // verifies the result after successful exit and cleanup.
-func RunPush(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, limits LaunchLimits, in, out *os.File, gate *receive.Gate) error {
+func (g *Supervised) RunPush(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, limits LaunchLimits, in, out *os.File, gate *receive.Gate) error {
 	if gate == nil || !req.Receive || req.Discovery {
 		if in != nil {
 			in.Close()
@@ -33,9 +33,9 @@ func RunPush(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adap
 		}
 		return syscall.EINVAL
 	}
-	return runHTTP(ctx, req, files, launch, limits, in, out, gate)
+	return runHTTP(g.launch, ctx, req, files, launch, limits, in, out, gate)
 }
-func runHTTP(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, limits LaunchLimits, in, out *os.File, gate *receive.Gate) error {
+func runHTTP(start func(*exec.Cmd) error, ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, limits LaunchLimits, in, out *os.File, gate *receive.Gate) error {
 	if in != nil {
 		defer in.Close()
 	}
@@ -45,7 +45,7 @@ func runHTTP(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adap
 	if !fdlimit.Valid(limits.FileDescriptors) {
 		return syscall.EINVAL
 	}
-	job := httpJob{gate: gate, request: req, files: files, launch: launch, mount: mountSpec{Writable: launch.Writable, TmpBytes: limits.TmpBytes}}
+	job := httpJob{startCmd: start, gate: gate, request: req, files: files, launch: launch, mount: mountSpec{Writable: launch.Writable, TmpBytes: limits.TmpBytes}}
 	for name, dest := range map[string]*uint64{"pid": &job.pid, "ipc": &job.ipc, "net": &job.network, "mnt": &job.mount.ParentMountNS} {
 		id, err := namespaceID(name)
 		if err != nil {

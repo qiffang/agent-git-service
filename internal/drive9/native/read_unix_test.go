@@ -93,7 +93,7 @@ func TestReadSupervisor(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			job := httpJob{request: CGI{Discovery: true}, pid: 1, ipc: 2, network: 3, mount: mountSpec{ParentMountNS: 5, TmpBytes: 4096}, files: ep, launch: adapter.Launch{Frame: 4096, IDBytes: 100, UID: 1000, GID: 1001, Ticket: ticket}}
+			job := httpJob{startCmd: (*exec.Cmd).Start, request: CGI{Discovery: true}, pid: 1, ipc: 2, network: 3, mount: mountSpec{ParentMountNS: 5, TmpBytes: 4096}, files: ep, launch: adapter.Launch{Frame: 4096, IDBytes: 100, UID: 1000, GID: 1001, Ticket: ticket}}
 			calls := 0
 			if strings.HasPrefix(mode, "push-") || mode == "missing-gate" || mode == "read-gate" {
 				if mode != "read-gate" {

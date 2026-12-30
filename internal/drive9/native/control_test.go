@@ -3,6 +3,7 @@ package native
 import (
 	"errors"
 	"io"
+	"os"
 	"testing"
 )
 
@@ -46,6 +47,34 @@ func TestConfigureLeaf(t *testing.T) {
 			}
 		} else if err == nil || (fail != "pids.max" && values["pids.max"] != "") || (fail == "zero" && len(values) != 0) {
 			t.Fatal(fail, values, err)
+		}
+	}
+}
+
+func TestProbeLeaf(t *testing.T) {
+	for _, tc := range []struct {
+		events           string
+		readErr, killErr error
+		called           bool
+	}{
+		{"", io.EOF, nil, false}, {"populated 1\n", nil, nil, false}, {"populated 0", nil, nil, false},
+		{"populated 0\n", nil, os.ErrNotExist, true}, {"populated 0\n", nil, os.ErrPermission, true}, {"populated 0\n", nil, nil, true},
+	} {
+		called := false
+		err := probeLeaf(func(name string) (string, error) {
+			if name != "cgroup.events" {
+				t.Fatal(name)
+			}
+			return tc.events, tc.readErr
+		}, func(name, value string) error {
+			if name != "cgroup.kill" || value != "1" {
+				t.Fatal(name, value)
+			}
+			called = true
+			return tc.killErr
+		})
+		if called != tc.called || (err == nil) != (tc.called && tc.killErr == nil) {
+			t.Fatal(tc, err)
 		}
 	}
 }

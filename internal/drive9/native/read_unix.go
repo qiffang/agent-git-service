@@ -18,6 +18,7 @@ import (
 )
 
 type httpJob struct {
+	startCmd          func(*exec.Cmd) error
 	request           CGI
 	gate              *receive.Gate
 	mount             mountSpec
@@ -69,7 +70,7 @@ func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 		}
 	}
 	deadline, ok := ctx.Deadline()
-	if !ok || device == nil || in == nil || out == nil || in == out || device == in || device == out {
+	if j.startCmd == nil || !ok || device == nil || in == nil || out == nil || in == out || device == in || device == out {
 		return syscall.EINVAL
 	}
 	data, err := j.record()
@@ -119,7 +120,7 @@ func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 		defer peer.Close()
 		cmd.ExtraFiles = append(cmd.ExtraFiles, peer)
 	}
-	if err = cmd.Start(); err != nil {
+	if err = j.startCmd(cmd); err != nil {
 		return err
 	}
 	var p *AdapterProcess
@@ -166,7 +167,7 @@ func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 	if err = checkAck(ready, digest); err != nil {
 		return err
 	}
-	p, err = startAdapter(run, device, j.files, j.launch, adapterCmd)
+	p, err = launchAdapter(run, device, j.files, j.launch, adapterCmd, j.startCmd)
 	if err != nil {
 		return err
 	}

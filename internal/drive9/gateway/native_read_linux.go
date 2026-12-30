@@ -2,19 +2,28 @@ package gateway
 
 import (
 	"context"
+	"os"
 
 	"github.com/ngaut/agent-git-service/internal/drive9/native"
 )
 
 // ReadHTTP handles Smart HTTP discovery and upload-pack on an already
 // authorized repository. The caller supplies one fresh resource group.
-func (op *Operation) ReadHTTP(ctx context.Context, pool *native.Pool, group native.Group, limits ReadLimits) error {
-	return op.readHTTP(ctx, pool, group, limits, native.RunRead)
+func (op *Operation) ReadHTTP(ctx context.Context, pool *native.Pool, parent *os.File, base native.Group, limits ReadLimits) error {
+	group, err := pool.Supervise(parent, base)
+	if err != nil {
+		return err
+	}
+	return op.readHTTP(ctx, pool, group, limits, group.RunRead)
 }
 
 // PushHTTP owns the primary binding and releases it before forwarding any
 // status. BodyBytes limits only unknown-length requests. Known lengths
 // stream under the negotiated MaxPushBytes limit.
-func (op *Operation) PushHTTP(ctx context.Context, policy RepositoryPolicy, pool *native.Pool, group native.Group, limits ReadLimits) error {
-	return op.pushHTTP(ctx, policy, pool, group, limits, native.RunPush)
+func (op *Operation) PushHTTP(ctx context.Context, policy RepositoryPolicy, pool *native.Pool, parent *os.File, base native.Group, limits ReadLimits) error {
+	group, err := pool.Supervise(parent, base)
+	if err != nil {
+		return err
+	}
+	return op.pushHTTP(ctx, policy, pool, group, limits, group.RunPush)
 }

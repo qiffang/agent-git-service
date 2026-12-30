@@ -16,7 +16,7 @@ func TestInvalidDescriptorLimitConsumesFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = RunRead(t.Context(), CGI{}, nil, adapter.Launch{}, LaunchLimits{TmpBytes: 4096, FileDescriptors: n}, in, out)
+		err = new(Supervised).RunRead(t.Context(), CGI{}, nil, adapter.Launch{}, LaunchLimits{TmpBytes: 4096, FileDescriptors: n}, in, out)
 		if err != syscall.EINVAL || in.Fd() != ^uintptr(0) || out.Fd() != ^uintptr(0) {
 			t.Fatal("read cleanup", err)
 		}
