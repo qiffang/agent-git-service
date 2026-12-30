@@ -11,6 +11,7 @@ import (
 var (
 	ErrTenantBusy  = errors.New("tenant execution limit")
 	ErrUnavailable = errors.New("native execution capacity exhausted")
+	ErrUnresolved  = errors.New("operation still pending after cancellation")
 	ErrResidual    = errors.New("native execution cleanup unconfirmed")
 )
 
@@ -18,13 +19,13 @@ type Pool struct {
 	mu                                      sync.Mutex
 	active, waiting, residual               int
 	draining                                bool
-	tenants                                 map[string]int
+	tenants, queuedByTenant                 map[string]int
 	changed                                 chan struct{}
 	queueLimit, cleanupLimit, residualLimit time.Duration
 }
 
 func NewPool() *Pool {
-	return &Pool{tenants: make(map[string]int), changed: make(chan struct{}), queueLimit: 2 * time.Second, cleanupLimit: 5 * time.Second, residualLimit: 30 * time.Second}
+	return &Pool{queuedByTenant: make(map[string]int), tenants: make(map[string]int), changed: make(chan struct{}), queueLimit: 2 * time.Second, cleanupLimit: 5 * time.Second, residualLimit: 30 * time.Second}
 }
 func (p *Pool) signal() {
 	close(p.changed)
@@ -48,6 +49,10 @@ func (p *Pool) acquire(ctx context.Context, tenant string) error {
 	defer func() {
 		if queued {
 			p.waiting--
+			p.queuedByTenant[tenant]--
+			if p.queuedByTenant[tenant] == 0 {
+				delete(p.queuedByTenant, tenant)
+			}
 		}
 	}()
 	for {
@@ -66,11 +71,15 @@ func (p *Pool) acquire(ctx context.Context, tenant string) error {
 			return nil
 		}
 		if !queued {
+			if p.queuedByTenant[tenant] >= 2 {
+				return ErrTenantBusy
+			}
 			if p.waiting >= 32 {
 				return ErrUnavailable
 			}
 			queued = true
 			p.waiting++
+			p.queuedByTenant[tenant]++
 		}
 		changed := p.changed
 		p.mu.Unlock()
@@ -111,26 +120,27 @@ func (p *Pool) Run(parent context.Context, tenant string, g Group, op func(conte
 	}
 	ctx, cancel := context.WithTimeout(parent, 15*time.Minute)
 	defer cancel()
-	completed := make(chan error, 1)
+	completed := make(chan struct{})
+	var opErr error
 	go func() {
 		defer close(completed)
 		if e := ctx.Err(); e != nil {
-			completed <- e
+			opErr = e
 			return
 		}
 		if e := g.Start(ctx); e != nil {
-			completed <- e
+			opErr = e
 			return
 		}
 		if e := ctx.Err(); e != nil {
-			completed <- e
+			opErr = e
 			return
 		}
-		completed <- op(ctx)
+		opErr = op(ctx)
 	}()
 	var err error
 	select {
-	case err = <-completed:
+	case <-completed:
 	case <-ctx.Done():
 		err = ctx.Err()
 	}
@@ -138,10 +148,17 @@ func (p *Pool) Run(parent context.Context, tenant string, g Group, op func(conte
 		err = ctx.Err()
 	}
 	cancel()
-	return errors.Join(err, p.release(tenant, g, completed))
+	cleanup := p.release(tenant, g, completed)
+	select {
+	case <-completed:
+		return errors.Join(err, opErr, cleanup)
+	default:
+		return errors.Join(err, cleanup, ErrUnresolved)
+	}
 }
 
-func (p *Pool) release(tenant string, g Group, completed <-chan error) error {
+func (p *Pool) release(tenant string, g Group, completed <-chan struct{}) error {
+	deadline := time.Now().Add(p.residualLimit)
 	result := make(chan error, 1)
 	go func() {
 		errorsCh := make(chan error, 3)
@@ -162,14 +179,14 @@ func (p *Pool) release(tenant string, g Group, completed <-chan error) error {
 			p.free(tenant, false)
 			return nil
 		}
-		p.quarantine(tenant, nil)
+		p.quarantine(tenant, nil, deadline)
 		return errors.Join(ErrResidual, err)
 	case <-timer.C:
-		p.quarantine(tenant, result)
+		p.quarantine(tenant, result, deadline)
 		return ErrResidual
 	}
 }
-func (p *Pool) quarantine(tenant string, result <-chan error) {
+func (p *Pool) quarantine(tenant string, result <-chan error, deadline time.Time) {
 	p.mu.Lock()
 	p.residual++
 	if p.residual >= 2 {
@@ -178,7 +195,7 @@ func (p *Pool) quarantine(tenant string, result <-chan error) {
 	}
 	p.mu.Unlock()
 	go func() {
-		timer := time.NewTimer(p.residualLimit)
+		timer := time.NewTimer(time.Until(deadline))
 		defer timer.Stop()
 		select {
 		case err := <-result:

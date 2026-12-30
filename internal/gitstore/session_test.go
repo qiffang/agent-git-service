@@ -131,3 +131,27 @@ func TestRepoSessionInterrupt(t *testing.T) {
 		}
 	}
 }
+
+func TestInvalidRepoSession(t *testing.T) {
+	for _, name := range []string{"", "../repo", "org/../other", "org/"} {
+		if _, err := BindRepository(name, &streamFixture{fs: memfs.New()}); err != ErrSession {
+			t.Fatal(name)
+		}
+	}
+	for _, s := range []RepositoryStream{nil, &streamFixture{}} {
+		if _, err := BindRepository("org/demo", s); err != ErrSession {
+			t.Fatal("missing filesystem")
+		}
+	}
+	r, f := newSession(t)
+	if _, e := r.HeadSHA(t.Context(), "../x"); e != ErrSession {
+		t.Fatal(e)
+	}
+	if _, e := r.Prepare(t.Context(), "../x", "", nil, time.Time{}); e != ErrSession {
+		t.Fatal(e)
+	}
+	f.deny = true
+	if _, e := r.Prepare(t.Context(), "main", "", nil, time.Time{}); e != ErrSession {
+		t.Fatal(e)
+	}
+}

@@ -84,3 +84,43 @@ func TestQueueCapacity(t *testing.T) {
 		}
 	})
 }
+
+func TestTenantQueueAndDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := NewPool()
+		for n := range 8 {
+			if err := p.acquire(t.Context(), fmt.Sprint(n)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 3)
+		for _, id := range []string{"a", "a", "b"} {
+			go func() { done <- p.acquire(ctx, id) }()
+		}
+		synctest.Wait()
+		if p.acquire(ctx, "a") != ErrTenantBusy {
+			t.Fatal("queue monopolized")
+		}
+		cancel()
+		for range 3 {
+			if <-done != context.Canceled {
+				t.Fatal("wrong admission")
+			}
+		}
+		if len(p.queuedByTenant) != 0 {
+			t.Fatal("leaked queue keys")
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		p := NewPool()
+		g := &group{pipes: make(chan struct{})}
+		unknown := errors.New("lost result")
+		start := time.Now()
+		err := p.Run(t.Context(), "a", g, func(ctx context.Context) error { <-g.pipes; return unknown })
+		if !errors.Is(err, unknown) || !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 15*time.Minute || p.active != 0 {
+			t.Fatal(err)
+		}
+	})
+}
