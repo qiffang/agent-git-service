@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/ngaut/agent-git-service/internal/drive9/adapter"
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
 	"github.com/ngaut/agent-git-service/internal/drive9/native"
 )
@@ -58,7 +59,7 @@ func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group nati
 		return op.pipeCGI(active, &body, nil, op.ForwardCGI, func(c context.Context, in, out *os.File) error { return run(c, req, ep, l, limits.TmpBytes, in, out) })
 	})
 	if err != nil {
-		return err
+		return op.capacityError(err)
 	}
 	return op.WriteBody(nil, true)
 }
@@ -109,4 +110,22 @@ func (op *Operation) pipeCGI(ctx context.Context, body io.Reader, delivered chan
 		op.mux.cancel(err)
 	}
 	return errors.Join(err, <-sent, <-exited, ctx.Err())
+}
+
+// Pool.Run returns bare capacity errors only before allocating a slot.
+// Never translate a wrapped execution or teardown failure into a retry.
+func (op *Operation) capacityError(err error) error {
+	var code int
+	switch err {
+	case native.ErrTenantBusy:
+		code = 429
+	case native.ErrUnavailable:
+		code = 503
+	default:
+		return err
+	}
+	if e := op.Respond(code, map[string]*pb.HeaderValues{"Retry-After": {Values: []string{"2"}}, "Cache-Control": {Values: []string{"no-store"}}}); e != nil {
+		return e
+	}
+	return op.WriteBody(nil, true)
 }

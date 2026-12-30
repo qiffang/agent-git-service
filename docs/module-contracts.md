@@ -635,3 +635,9 @@ and pipe close. Reserve memory for the request prefix, bounded replay,
 or status may leave the gateway until process exit, group cleanup and
 FinishCGI verification against the same gate. A missing confirmation is
 indeterminate and requires result lookup, never blind retry.
+
+Pool.Run returns bare ErrTenantBusy or ErrUnavailable only at admission,
+before Start. Smart HTTP maps these to 429 or 503 respectively with
+Retry-After: 2 (the initial queue budget in seconds) and no-store.
+After admission all failures remain wrapped, including failures with the
+same underlying cause. Never invite a retry after execution may have begun.

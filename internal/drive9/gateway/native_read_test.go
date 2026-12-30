@@ -12,6 +12,7 @@ import (
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
 	"github.com/ngaut/agent-git-service/internal/drive9/native"
+	"github.com/ngaut/agent-git-service/internal/drive9/receive"
 )
 
 type readGroup struct{ verify error }
@@ -103,5 +104,85 @@ func TestNativeReadHTTP(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCapacityResponse(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code int
+	}{
+		{native.ErrTenantBusy, 429}, {native.ErrUnavailable, 503},
+		{errors.Join(native.ErrUnavailable, native.ErrResidual), 0}, {context.Canceled, 0},
+	} {
+		w := &wire{ctx: t.Context(), out: make(chan *pb.AGSFrame, 4)}
+		op := cgiOperation(t, discovery(), w)
+		err := op.capacityError(tc.err)
+		if tc.code == 0 {
+			if err != tc.err || len(w.out) != 0 {
+				t.Fatal("execution failure translated", err)
+			}
+			continue
+		}
+		if err != nil || len(w.out) != 2 {
+			t.Fatal(err, len(w.out))
+		}
+		h := w.next(t).GetHttpResponseHead()
+		if int(h.GetStatusCode()) != tc.code || h.Headers["Retry-After"].Values[0] != "2" || !w.next(t).GetHttpResponseChunk().GetEof() {
+			t.Fatal(h)
+		}
+		if op.capacityError(tc.err) == nil || len(w.out) != 0 {
+			t.Fatal("second response")
+		}
+	}
+}
+
+func TestBusyPushBeforeBind(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pool := native.NewPool()
+	entered := make(chan struct{}, 2)
+	done := make(chan error, 2)
+	release := make(chan struct{})
+	for range 2 {
+		go func() {
+			done <- pool.Run(ctx, "t", readGroup{}, func(ctx context.Context) error {
+				entered <- struct{}{}
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+		}()
+	}
+	for range 2 {
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	s, w, _, st := setup(t, func(c context.Context, op *Operation) error {
+		return op.pushHTTP(c, policy{"repo"}, pool, readGroup{}, ReadLimits{TmpBytes: 4096, BodyBytes: 4096}, func(context.Context, native.CGI, *filepipe.Endpoint, adapter.Launch, uint64, *os.File, *os.File, *receive.Gate) error {
+			t.Error("started")
+			return ErrProtocol
+		})
+	})
+	st.HttpRequest.Path = "/space/repo.git/git-receive-pack"
+	st.PushIntent = &pb.FrozenPushIntent{}
+	err := s.Handle(w)
+	close(release)
+	for range 2 {
+		if e := <-done; e != nil {
+			t.Fatal(e)
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.next(t).GetHttpResponseHead().GetStatusCode() != 429 || !w.next(t).GetHttpResponseChunk().GetEof() || !w.next(t).GetFinish().GetCompleted() {
+		t.Fatal("missing capacity response")
 	}
 }

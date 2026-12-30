@@ -74,7 +74,7 @@ func (op *Operation) pushHTTP(ctx context.Context, policy RepositoryPolicy, pool
 		})
 	})
 	if err != nil {
-		return err
+		return op.capacityError(err)
 	}
 	return session.FinishCGI(&report, nil)
 }

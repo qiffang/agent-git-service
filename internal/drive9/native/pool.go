@@ -109,6 +109,8 @@ type Group interface {
 	Verify() error
 }
 
+// Run returns bare ErrTenantBusy and ErrUnavailable only for admission
+// failure. Failures during execution and cleanup are always wrapped.
 // Run reserves capacity before Start. Cancellation triggers teardown even
 // when the operation is blocked on an unresponsive child or filesystem.
 func (p *Pool) Run(parent context.Context, tenant string, g Group, op func(context.Context) error) error {
