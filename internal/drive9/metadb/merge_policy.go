@@ -20,28 +20,31 @@ func (p policyRead) mergeAllowed(ctx context.Context, a actor, f pushFacts, bran
 	if err != nil {
 		return false, err
 	}
-	names, ok := mergeRequirements(a, row, sets, branch, upToDate)
-	if !ok {
-		return false, nil
+	names, ok, err := mergeRequirements(a, row, sets, branch, upToDate)
+	if err != nil || !ok {
+		return false, err
 	}
 	return p.passed(ctx, head, names)
 }
 
-func mergeRequirements(a actor, row protectionRow, sets []ruleSet, branch string, upToDate bool) (map[string]bool, bool) {
+func mergeRequirements(a actor, row protectionRow, sets []ruleSet, branch string, upToDate bool) (map[string]bool, bool, error) {
 	names := map[string]bool{}
 	b := row.guard
+	checks, err := b.parse(a, row.restriction, row.review, row.checks)
+	if err != nil {
+		return nil, false, err
+	}
 	if b.needsSignature {
-		return nil, false
+		return nil, false, nil
 	}
 	if a.role != adminRole || b.enforceAdmins {
-		checks, err := b.parse(a, row.restriction, row.review, row.checks)
-		if err != nil || b.restricted && !b.listed || b.strict && !upToDate {
-			return nil, false
+		if b.restricted && !b.listed || b.strict && !upToDate {
+			return nil, false, nil
 		}
 		if b.needsReview && !b.reviewBypass {
 			var r reviews
 			if decodePolicy(row.review, &r) != nil || r.Count > 0 || r.CodeOwners {
-				return nil, false
+				return nil, false, nil
 			}
 		}
 		for name := range checks {
@@ -57,25 +60,25 @@ func mergeRequirements(a actor, row protectionRow, sets []ruleSet, branch string
 			case "creation", "deletion", "non_fast_forward":
 			case "pull_request":
 				if !mergeReviewAllowed(rule.Raw) {
-					return nil, false
+					return nil, false, nil
 				}
 			case "required_status_checks":
 				if rule.Parameters == nil || rule.Parameters.Strict && !upToDate {
-					return nil, false
+					return nil, false, nil
 				}
 				checks, err := rule.Parameters.contexts()
 				if err != nil {
-					return nil, false
+					return nil, false, nil
 				}
 				for name := range checks {
 					names[name] = true
 				}
 			default:
-				return nil, false
+				return nil, false, nil
 			}
 		}
 	}
-	return names, true
+	return names, true, nil
 }
 
 func mergeReviewAllowed(raw []byte) bool {

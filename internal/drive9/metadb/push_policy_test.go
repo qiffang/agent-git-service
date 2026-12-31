@@ -124,7 +124,11 @@ func (f *fake) policyRows(q string, args []driver.NamedValue) (driver.Rows, erro
 		}
 		return result()
 	case branchQuery:
-		if args[3].Value != "topic" {
+		wantBranch := "topic"
+		if f.owner != nil && f.owner.pr.Number != 0 {
+			wantBranch = f.owner.pr.Base.Ref
+		}
+		if args[3].Value != wantBranch {
 			f.t.Fatal("wrong branch")
 		}
 		if strings.HasPrefix(tc, "restrict") || tc == "rest restrictions" {

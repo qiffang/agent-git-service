@@ -19,7 +19,7 @@ func TestMergeRequirements(t *testing.T) {
 		{protectionRow{guard: branchGuard{needsSignature: true, enforceAdmins: true}}, admin, true, false},
 		{protectionRow{checks: `{"strict":true,"contexts":["ci"]}`}, user, false, false},
 	} {
-		if _, ok := mergeRequirements(tc.who, tc.row, nil, "main", tc.fresh); ok != tc.want {
+		if _, ok, e := mergeRequirements(tc.who, tc.row, nil, "main", tc.fresh); e != nil || ok != tc.want {
 			t.Fatal(tc)
 		}
 	}
@@ -40,16 +40,36 @@ func TestMergeRequirements(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := mergeRequirements(admin, protectionRow{}, []ruleSet{set}, "main", tc.fresh); ok != tc.want {
+		if _, ok, e := mergeRequirements(admin, protectionRow{}, []ruleSet{set}, "main", tc.fresh); e != nil || ok != tc.want {
 			t.Fatal(tc)
 		}
-		if _, ok := mergeRequirements(admin, protectionRow{}, []ruleSet{set}, "other", tc.fresh); !ok {
+		if _, ok, e := mergeRequirements(admin, protectionRow{}, []ruleSet{set}, "other", tc.fresh); e != nil || !ok {
 			t.Fatal(tc)
 		}
 	}
 	set, err := parseSet("branch", "active", `{"ref_name":{"include":["main"]}}`, `[{"type":"required_status_checks","parameters":{"strict":true,"contexts":["integration"]}}]`, "main")
-	names, ok := mergeRequirements(user, protectionRow{checks: `{"contexts":["ci"]}`}, []ruleSet{set}, "main", true)
-	if err != nil || !ok || !names["integration"] || !names["ci"] {
+	names, ok, e := mergeRequirements(user, protectionRow{checks: `{"contexts":["ci"]}`}, []ruleSet{set}, "main", true)
+	if e != nil || err != nil || !ok || !names["integration"] || !names["ci"] {
 		t.Fatal(names, err)
+	}
+}
+
+func TestRejectBrokenMergePolicy(t *testing.T) {
+	for _, role := range []repoRole{adminRole, writeRole} {
+		for _, row := range []protectionRow{{review: `{"required_approving_review_count":-1}`}, {restriction: "["}, {checks: `{"bad":1}`}} {
+			if _, ok, e := mergeRequirements(actor{role: role}, row, nil, "main", true); ok || e != errState {
+				t.Fatal(ok, e)
+			}
+		}
+	}
+	for _, facts := range []pushFacts{{}, {ready: true, archived: true}, {ready: true, disabled: true}} {
+		if ok, e := (policyRead{}).mergeAllowed(t.Context(), actor{role: writeRole}, facts, "main", "", true); ok || e != nil {
+			t.Fatal(ok, e)
+		}
+	}
+	for _, role := range []repoRole{readRole, adminRole + 1} {
+		if ok, e := (policyRead{}).mergeAllowed(t.Context(), actor{role: role}, pushFacts{ready: true}, "main", "", true); ok || e != nil {
+			t.Fatal(ok, e)
+		}
 	}
 }

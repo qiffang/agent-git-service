@@ -16,6 +16,7 @@ import (
 )
 
 type ownerRows struct {
+	pr                                  pull
 	result                              string
 	businessBranch                      string
 	pin                                 int64
@@ -35,6 +36,18 @@ type ownerRows struct {
 func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) {
 	d := &f.ownerTx
 	switch q {
+	case lockPullNumber:
+		if f.fail == "overflow pull" {
+			return &row{data: []driver.Value{int64(1<<63 - 1)}}, nil
+		}
+		return &row{data: []driver.Value{int64(1)}}, nil
+	case pullByNumber, pullByState, pullList, pullByPair:
+		p := d.pr
+		r := &row{done: p.Number == 0, data: []driver.Value{p.Number, p.State, p.Merged, p.Title, p.Body, p.Head.Ref, p.Base.Ref, p.Head.SHA, p.Base.SHA, p.MergeSHA, p.pending, p.merge, p.head, p.base}}
+		if f.fail == "collision" && q == pullByPair {
+			return &collisionRows{r, 8}, nil
+		}
+		return r, nil
 	case lockChange:
 		return &row{done: true}, nil
 	case lockProtection:
@@ -119,6 +132,21 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 		return nil, io.EOF
 	}
 	switch q {
+	case advancePullNumber:
+		return driver.RowsAffected(1), nil
+	case insertPull:
+		d.pr = pull{Number: a[3].Value.(int64), State: "open", Title: a[7].Value.(string), Head: pullRef{a[9].Value.(string), a[11].Value.(string)}, Base: pullRef{a[10].Value.(string), a[12].Value.(string)}}
+		return driver.RowsAffected(1), nil
+	case stageMerge:
+		d.pr.pending, d.pr.merge, d.pr.head, d.pr.base = a[0].Value.(string), a[1].Value.(string), a[2].Value.(string), a[3].Value.(string)
+		return driver.RowsAffected(1), nil
+	case resolveMerge:
+		if d.pr.pending != a[16].Value {
+			return driver.RowsAffected(0), nil
+		}
+		d.pr.State, d.pr.Merged, d.pr.Head.SHA, d.pr.Base.SHA, d.pr.MergeSHA = a[0].Value.(string), a[1].Value.(bool), a[2].Value.(string), a[3].Value.(string), a[4].Value.(string)
+		d.pr.pending, d.pr.merge, d.pr.head, d.pr.base = "", "", "", ""
+		return driver.RowsAffected(1), nil
 	case setDue:
 		return driver.RowsAffected(1), nil
 	case updatePolicyJob:

@@ -138,7 +138,7 @@ func (q policyRead) createPull(ctx context.Context, p pull, author, now int64) (
 	if err := exactlyOne(q.tx.ExecContext(ctx, advancePullNumber, n+1, q.k.tenant, q.k.fs, q.repo, n)); err != nil {
 		return pull{}, err
 	}
-	p.Number = n
+	p = pull{Number: n, State: "open", Head: p.Head, Base: p.Base, Title: p.Title, Body: p.Body}
 	err := exactlyOne(q.tx.ExecContext(ctx, insertPull, q.k.tenant, q.k.fs, q.repo, n, "open", pairHash(p.Head.Ref, p.Base.Ref), false, p.Title, p.Body, p.Head.Ref, p.Base.Ref, p.Head.SHA, p.Base.SHA, "", author, "", "", "", "", now, now, 0))
 	return p, err
 }
