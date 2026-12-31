@@ -76,7 +76,11 @@ func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) 
 		if q == lockGate {
 			f.locks++
 		}
-		return &row{data: []driver.Value{d.epoch, false, int64(3)}}, nil
+		epoch := d.epoch
+		if q == lockGate && d.pr.pending == "op" && f.fail == "late epoch" {
+			epoch++
+		}
+		return &row{data: []driver.Value{epoch, f.fail == "deleted merge", int64(3)}}, nil
 	case ownerSpace, lockOwner:
 		if a[2].Value != "gs1" {
 			f.t.Fatal("space")
@@ -141,7 +145,10 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 		d.pr.pending, d.pr.merge, d.pr.head, d.pr.base = a[0].Value.(string), a[1].Value.(string), a[2].Value.(string), a[3].Value.(string)
 		return driver.RowsAffected(1), nil
 	case resolveMerge:
-		if d.pr.pending != a[16].Value {
+		if f.fail == "cleanup failure" {
+			return nil, io.EOF
+		}
+		if d.pr.State != a[15].Value || d.pr.pending != a[16].Value || d.pr.merge != a[17].Value || d.pr.head != a[18].Value || d.pr.base != a[19].Value {
 			return driver.RowsAffected(0), nil
 		}
 		d.pr.State, d.pr.Merged, d.pr.Head.SHA, d.pr.Base.SHA, d.pr.MergeSHA = a[0].Value.(string), a[1].Value.(bool), a[2].Value.(string), a[3].Value.(string), a[4].Value.(string)

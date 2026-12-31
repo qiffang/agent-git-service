@@ -2,6 +2,7 @@ package metadb
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 
@@ -21,6 +22,40 @@ type pendingPull struct {
 func (s pendingPull) PendingMerge(context.Context) (*pb.QueryOperationResultRequest, string, string, error) {
 	k := s.st.Scope
 	return &pb.QueryOperationResultRequest{TenantId: k.TenantId, FsId: k.FsId, FsGeneration: k.FsGeneration, OpId: s.p.pending}, s.p.Base.Ref, s.p.merge, nil
+}
+
+// Only the request that staged this exact tuple can undo it before dispatch.
+// A revoked caller cannot use this transaction to publish or change a PR.
+func (t *pullRequest) clearUnsent(ctx context.Context) error {
+	p, st := t.staged, t.st
+	if p.pending == "" || p.pending != st.OpId || p.Number != t.route.Number {
+		return errState
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	k := scope{st.Scope.TenantId, st.Scope.FsId}
+	return t.store.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
+		q := policyRead{tx, k, t.id}
+		v, err := readState(q.row(ctx, lockGate, shardFor(st.OpId)))
+		if err != nil {
+			return err
+		}
+		if v.deleted || v.generation != st.Scope.FsGeneration {
+			return errState
+		}
+		_, err = q.resolve(ctx, p, false, time.Now().UnixMilli())
+		if !errors.Is(err, errState) {
+			return err
+		}
+		current, err := readPull(q.row(ctx, pullByNumber, t.id, p.Number))
+		if err != nil {
+			return err
+		}
+		if current.pending == st.OpId {
+			return errState
+		}
+		return nil
+	})
 }
 
 func (t *pullRequest) resolve(ctx context.Context, p pull, committed bool) (pull, error) {
@@ -146,8 +181,17 @@ func (t *pullRequest) merge(ctx context.Context, op *gateway.Operation, p pull, 
 	}
 	t.staged = p
 	ok, publishErr := op.PublishMerge(ctx, p.update())
+	if !op.PublicationStarted() {
+		if t.clearUnsent(ctx) != nil || publishErr == nil || t.st.Limits.DeadlineUnixMs <= time.Now().UnixMilli() {
+			return 503, nil, nil
+		}
+		if errors.Is(publishErr, errMergePolicy) {
+			return 405, nil, nil
+		}
+		return refStatus(publishErr), nil, nil
+	}
 	var result pull
-	if errors.Is(publishErr, receive.ErrUnknown) {
+	if publishErr != nil {
 		result, err = t.recover(ctx, p)
 	} else {
 		result, err = t.resolve(ctx, p, ok)
@@ -155,9 +199,7 @@ func (t *pullRequest) merge(ctx context.Context, op *gateway.Operation, p pull, 
 	if err != nil {
 		return 503, nil, nil
 	}
-	if publishErr != nil && !errors.Is(publishErr, receive.ErrUnknown) && !errors.Is(publishErr, errMergePolicy) {
-		return refStatus(publishErr), nil, nil
-	}
+
 	if !result.Merged {
 		return 405, nil, nil
 	}

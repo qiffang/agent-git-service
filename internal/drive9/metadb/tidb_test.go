@@ -1282,6 +1282,29 @@ func TestTiDBPulls(t *testing.T) {
 		return e
 	})
 	run(func(c context.Context, q policyRead) error {
+		p.pending = "unsent"
+		return q.stage(c, p, 3)
+	})
+	st := ownerStart()
+	st.Scope.TenantId, st.OpId = k.tenant, p.pending
+	st.Limits.DeadlineUnixMs = 1
+	if _, err = db.ExecContext(ctx, seedGate, k.tenant, k.fs, shardFor(st.OpId), 8, false, st.Scope.FsGeneration); err != nil {
+		t.Fatal(err)
+	}
+	req := pullRequest{store: store, st: st, epoch: 7, readTarget: readTarget{id: 1}, route: gateway.RESTRequest{Number: 1}, staged: p}
+	req.staged.head = strings.Repeat("4", 40)
+	if req.clearUnsent(ctx) == nil {
+		t.Fatal("stale fence cleared")
+	}
+	req.staged = p
+	if err = req.clearUnsent(ctx); err != nil {
+		t.Fatal(err)
+	}
+	run(func(c context.Context, q policyRead) error {
+		got, e := readPull(q.row(c, pullByNumber, 1, 1))
+		if e != nil || got.pending != "" || got.Head != p.Head || got.Base != p.Base || got.Merged {
+			t.Fatal("cleanup", e)
+		}
 		p.pending = "merge2"
 		if err := q.stage(c, p, 4); err != nil {
 			return err
@@ -1291,7 +1314,7 @@ func TestTiDBPulls(t *testing.T) {
 		if _, e := q.resolve(c, stale, true, 5); e == nil {
 			t.Fatal("stale resolution")
 		}
-		_, e := q.resolve(c, p, true, 5)
+		_, e = q.resolve(c, p, true, 5)
 		return e
 	})
 	run(func(c context.Context, q policyRead) error {

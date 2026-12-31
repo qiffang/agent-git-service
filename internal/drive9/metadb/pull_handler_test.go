@@ -15,6 +15,8 @@ import (
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type pullWire struct {
@@ -132,6 +134,13 @@ func TestPullStream(t *testing.T) {
 		{"same-committed", "PUT", "/1/merge", "", 200, 0},
 		{"merge-committed", "PUT", "/1/merge", "", 405, 0},
 		{"closed", "PUT", "/1/merge", "", 405, 0},
+		{"late epoch", "PUT", "/1/merge", "", 0, 0},
+		{"cleanup failure", "PUT", "/1/merge", "", 503, 0},
+		{"late disabled", "PUT", "/1/merge", "", 403, 0},
+		{"archived-committed", "GET", "/1", "", 200, 0},
+		{"archived-aborted", "GET", "/1", "", 200, 0},
+		{"archived-write-committed", "PUT", "/1/merge", "", 403, 0},
+		{"late archive", "PUT", "/1/merge", "", 403, 0},
 		{"late signature", "PUT", "/1/merge", "", 405, 0},
 		{"signature", "PUT", "/1/merge", "", 405, 0},
 		{"same", "PUT", "/1/merge", "", 405, 0},
@@ -212,13 +221,28 @@ func TestPullStream(t *testing.T) {
 			}
 			defer ep.Listener.Stop()
 			defer ep.Backend.Close()
-			if err := ep.Gateway.Handle(w); err != nil || w.status != tc.want || !w.finished || w.publications != tc.pubs {
+			err = ep.Gateway.Handle(w)
+			if tc.mode == "late epoch" {
+				if status.Code(err) != codes.Aborted || w.status != 0 || w.finished || w.publications != 0 || len(w.calls) != 0 || f.owner.pr.pending != "" {
+					t.Fatal(err, w.status, w.calls, f.owner.pr)
+				}
+				return
+			}
+			if err != nil || w.status != tc.want || !w.finished || w.publications != tc.pubs {
 				t.Fatal(err, w.status, w.finished, w.publications, w.calls, string(w.body))
 			}
 			if w.binds != 1 || w.bind.RepoId != "10" || (w.bind.Mode == pb.AccessMode_ACCESS_MODE_READ_WRITE) != (tc.method != "GET") {
 				t.Fatal(w.bind)
 			}
 			switch tc.mode {
+			case "archived-write-committed":
+				if len(w.calls) != 0 || f.owner.pr.pending != "old" {
+					t.Fatal(w.calls, f.owner.pr)
+				}
+			case "cleanup failure":
+				if len(w.calls) != 0 || f.owner.pr.pending != "op" {
+					t.Fatal(w.calls, f.owner.pr)
+				}
 			case "same-committed":
 				if strings.Join(w.calls, ",") != "op" || f.owner.pr.pending != "" {
 					t.Fatal(w.calls, f.owner.pr)
@@ -227,7 +251,7 @@ func TestPullStream(t *testing.T) {
 				if strings.Join(w.calls, ",") != "old,op" || f.owner.pr.pending != "op" {
 					t.Fatal(w.calls, f.owner.pr)
 				}
-			case "detail-committed", "detail-aborted", "merge-committed", "create-committed", "create-aborted":
+			case "archived-committed", "archived-aborted", "detail-committed", "detail-aborted", "merge-committed", "create-committed", "create-aborted":
 				if strings.Join(w.calls, ",") != "old" || f.owner.pr.pending != "" {
 					t.Fatal(w.calls, f.owner.pr)
 				}
@@ -244,9 +268,59 @@ func TestPullStream(t *testing.T) {
 					t.Fatal(w.calls)
 				}
 			}
-			if f.owner.pr.Merged != (tc.mode == "ok" || tc.mode == "same-committed" || tc.mode == "detail-committed" || tc.mode == "merge-committed") || (tc.mode == "cas" || tc.mode == "late signature") && f.owner.pr.pending != "" {
+			if f.owner.pr.Merged != (tc.mode == "archived-committed" || tc.mode == "ok" || tc.mode == "same-committed" || tc.mode == "detail-committed" || tc.mode == "merge-committed") || (tc.mode == "late disabled" || tc.mode == "late archive" || tc.mode == "cas" || tc.mode == "late signature") && f.owner.pr.pending != "" {
 				t.Fatal(f.owner.pr)
 			}
 		})
+	}
+}
+
+func TestClearUnsent(t *testing.T) {
+	for _, mode := range []string{"revoked", "deleted merge", "generation", "foreign", "closed", "op", "merge", "head", "base", resolveMerge} {
+		t.Run(mode, func(t *testing.T) {
+			s, f := fixture(t, mode)
+			st := ownerStart()
+			st.Limits.DeadlineUnixMs = 1
+			p := pull{Number: 1, State: "open", Title: "test", Head: pullRef{"topic", strings.Repeat("b", 40)}, Base: pullRef{"main", strings.Repeat("c", 40)}, pending: st.OpId, merge: strings.Repeat("a", 40), head: strings.Repeat("b", 40), base: strings.Repeat("c", 40)}
+			req := pullRequest{store: s, st: st, epoch: 7, readTarget: readTarget{id: 10}, route: gateway.RESTRequest{Number: 1}, staged: p}
+			switch mode {
+			case "generation":
+				st.Scope.FsGeneration++
+			case "foreign":
+				st.OpId = "other"
+			case "closed":
+				p.State = "closed"
+			case "op":
+				p.pending = "other"
+			case "merge":
+				p.merge = p.base
+			case "head":
+				p.head = p.base
+			case "base":
+				p.base = p.head
+			}
+			f.owner = &ownerRows{epoch: 8, pr: p}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			err := req.clearUnsent(ctx)
+			if mode == "revoked" {
+				p.pending, p.merge, p.head, p.base = "", "", "", ""
+			}
+			if (err == nil) != (mode == "revoked" || mode == "op") || f.owner.pr != p {
+				t.Fatal(err, f.owner.pr)
+			}
+		})
+	}
+}
+
+func TestPullTransactionExpired(t *testing.T) {
+	s, f := fixture(t, "expired")
+	st := ownerStart()
+	st.Limits.DeadlineUnixMs = 1
+	f.owner = &ownerRows{epoch: 7}
+	req := pullRequest{store: s, st: st, epoch: 7}
+	err := req.transaction(t.Context(), func(context.Context, policyRead) error { t.Fatal("expired"); return nil })
+	if refStatus(err) != 503 {
+		t.Fatal(err)
 	}
 }

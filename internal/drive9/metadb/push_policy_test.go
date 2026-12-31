@@ -67,7 +67,7 @@ func (f *fake) policyRows(q string, args []driver.NamedValue) (driver.Rows, erro
 		if tc == "bad default" {
 			def = " "
 		}
-		return result(int64(9), "demo", "owner-gs1/demo", def, tc == "archived", tc == "disabled")
+		return result(int64(9), "demo", "owner-gs1/demo", def, strings.HasPrefix(tc, "archived") || tc == "late archive" && f.ownerTx.pr.pending == "op", tc == "disabled" || (tc == "late disabled" || tc == "cleanup failure") && f.ownerTx.pr.pending == "op")
 	case orgQuery:
 		if !org {
 			f.t.Fatal("personal repository used org role")

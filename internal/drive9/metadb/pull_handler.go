@@ -75,7 +75,10 @@ func (t *pullRequest) transaction(ctx context.Context, fn func(context.Context, 
 		if e != nil {
 			return e
 		}
-		if v.deleted || v.generation != st.Scope.FsGeneration || uint64(v.epoch) != t.epoch || st.Limits.DeadlineUnixMs <= time.Now().UnixMilli() {
+		if st.Limits.DeadlineUnixMs <= time.Now().UnixMilli() {
+			return context.DeadlineExceeded
+		}
+		if v.deleted || v.generation != st.Scope.FsGeneration || uint64(v.epoch) != t.epoch {
 			return gateway.ErrDenied
 		}
 		if err := q.checkRepository(ctx, t.readTarget, st.HttpRequest.Method != "GET"); err != nil {

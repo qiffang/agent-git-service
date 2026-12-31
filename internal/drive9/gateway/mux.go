@@ -19,6 +19,8 @@ type stream interface {
 }
 
 type mux struct {
+	publishStarted atomic.Bool
+
 	ended     atomic.Bool
 	expected  atomic.Uint64
 	bindMu    sync.Mutex
@@ -90,7 +92,11 @@ func (m *mux) send(f *pb.AGSFrame) error {
 	if err := m.guard(); err != nil {
 		return err
 	}
-	err := sendFrame(m.ctx, m.wire, f)
+	// Once dispatched, cancellation may race Send even when no reply arrives.
+	if f.GetFsRequest().GetPublishRefs() != nil {
+		m.publishStarted.Store(true)
+	}
+	err := dispatchFrame(m.ctx, m.wire, f)
 	if err != nil {
 		m.cancel(err)
 	}
@@ -253,6 +259,9 @@ func sendFrame(ctx context.Context, w stream, f *pb.AGSFrame) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	return dispatchFrame(ctx, w, f)
+}
+func dispatchFrame(ctx context.Context, w stream, f *pb.AGSFrame) error {
 	done := make(chan error, 1)
 	go func() { done <- w.Send(f) }()
 	select {

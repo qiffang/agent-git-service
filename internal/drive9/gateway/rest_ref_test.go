@@ -126,6 +126,9 @@ func TestPublishMerge(t *testing.T) {
 					return err
 				}
 				ok, err := op.PublishMerge(ctx, u)
+				if op.PublicationStarted() != (d == RequireFastForward) {
+					t.Error("unexpected publication dispatch", mode)
+				}
 				if closeErr := repo.Close(); closeErr != nil {
 					return closeErr
 				}
@@ -172,5 +175,27 @@ func TestPublishMerge(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+type failedPublication struct{ stream }
+
+func (failedPublication) Send(*pb.AGSFrame) error { return io.ErrClosedPipe }
+
+func TestPublicationDispatch(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		ctx, cancel := context.WithCancelCause(t.Context())
+		m := &mux{ctx: ctx, cancel: cancel, wire: failedPublication{}, check: func(context.Context) error {
+			if denied {
+				return ErrDenied
+			}
+			return nil
+		}}
+		frame := &pb.AGSFrame{Payload: &pb.AGSFrame_FsRequest{FsRequest: &pb.FsRequest{Op: &pb.FsRequest_PublishRefs{PublishRefs: &pb.FsPublishRefsOp{}}}}}
+		err := m.send(frame)
+		cancel(nil)
+		if denied && err != ErrDenied || !denied && err != io.ErrClosedPipe || m.publishStarted.Load() == denied {
+			t.Fatal(denied, err, m.publishStarted.Load())
+		}
 	}
 }

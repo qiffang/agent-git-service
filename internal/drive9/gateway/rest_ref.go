@@ -60,6 +60,10 @@ func (op *Operation) PublishRESTRef(ctx context.Context, u receive.Update, s *Se
 	return statuses[u.Ref], err
 }
 
+// PublicationStarted reports whether Send could have reached Drive9.
+// Only inspect it after the synchronous publication attempt returns.
+func (op *Operation) PublicationStarted() bool { return op.mux.publishStarted.Load() }
+
 // PublishMerge submits once. The caller owns the durable fence and the
 // per-request recovery budget, including any earlier operation it resolved.
 func (op *Operation) PublishMerge(ctx context.Context, u receive.Update) (bool, error) {
