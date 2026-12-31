@@ -88,7 +88,7 @@ func (m *mux) bind(ctx context.Context, req *pb.BindRepoRequest, discovery bool)
 	}
 	res := frame.GetBindRepoResponse()
 	if res.ErrorCode != "" || res.Errno != 0 {
-		return nil, os.ErrPermission
+		return nil, failedBind(res.ErrorCode)
 	}
 	if res.RootAttr.GetKind() != pb.NodeKind_NODE_KIND_DIR || res.RootAttr.GetLocalNodeId() == "" || writable && res.WriteGeneration <= 0 || !writable && res.ReadSnapshotGen <= 0 {
 		return nil, ErrProtocol
