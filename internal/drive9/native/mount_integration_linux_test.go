@@ -189,6 +189,7 @@ func assertMounts(t *testing.T, inside bool, rw uint8) {
 	defer f.Close()
 	scan := bufio.NewScanner(f)
 	want := map[string][]string{
+		gitRoot + "/dev/null": {"nosuid", "noexec"},
 		gitRoot:               {"ro", "nosuid", "nodev"},
 		gitRoot + "/tmp":      {"rw", "nosuid", "nodev", "noexec"},
 		gitRoot + "/repo.git": {[]string{"ro", "rw"}[rw], "nosuid", "nodev", "noexec"},
@@ -257,6 +258,14 @@ func TestMountInitFixture(t *testing.T) {
 	}
 	if err := s.enterRuntime(); err != nil {
 		t.Fatal(err)
+	}
+	entries, err := os.ReadDir("/dev")
+	if err != nil || len(entries) != 1 || entries[0].Name() != "null" {
+		t.Fatal("unexpected devices", entries, err)
+	}
+	var st unix.Stat_t
+	if unix.Lstat("/dev/null", &st) != nil || requireNull(st) != nil {
+		t.Fatal("invalid null")
 	}
 	for _, p := range []string{"/proc", "/dev/fuse", gitRoot} {
 		if _, err := os.Lstat(p); !errors.Is(err, unix.ENOENT) {

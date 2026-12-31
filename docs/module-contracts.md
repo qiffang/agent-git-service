@@ -656,7 +656,11 @@ and fixed, root-owned, non-writable-by-others image directories under
 /usr/local/lib/ags-root. The image and its ancestors must be immutable.
 After recursively making propagation private, stage a nonrecursive
 read-only runtime bind, a size-limited private tmpfs and a single FUSE
-mount at /repo.git inside that runtime. The repository mount forbids
+mount at /repo.git inside that runtime. Git opens /dev/null read-write.
+Provide an immutable root-owned dev directory with only a root-owned
+regular null stub, neither group nor world writable. Bind only the checked
+character device 1:3 onto that stub and remount it nosuid,noexec. All
+other runtime mounts retain nodev. Never mount the host device directory. The repository mount forbids
 devices, set-ID and execution, omits allow_other and enforces MS_RDONLY
 for read-only bindings. No Git process may start on any setup failure.
 Exit the helper on failure to discard the entire mount namespace.
