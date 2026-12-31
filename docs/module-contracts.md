@@ -883,3 +883,8 @@ through Verify even if the RPC has returned. An undrained process exits
 with failure and leaves all three handles to the kernel. After draining,
 close the backend, metadata store and delegated parent in order. Serve,
 cleanup or close failures and deadline expiry yield nonzero exit status.
+
+Linux can deliver FUSE Release after Git exits. Before acknowledging
+completion to init, the supervisor keeps the adapter alive until each
+successful Open has a matching successful Close reply on the private
+channel. Adapter loss or cancellation while waiting fails the operation.

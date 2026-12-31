@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
@@ -27,9 +28,12 @@ const maxFrame = 512 << 10
 type Ticket [32]byte
 
 type Endpoint struct {
-	files  repofs.Channel
-	ticket Ticket
-	used   atomic.Bool
+	files   repofs.Channel
+	ticket  Ticket
+	used    atomic.Bool
+	mu      sync.Mutex
+	handles map[uint64]bool
+	idle    chan struct{}
 }
 
 func New(files repofs.Channel) (*Endpoint, Ticket, error) {
@@ -38,7 +42,7 @@ func New(files repofs.Channel) (*Endpoint, Ticket, error) {
 	}
 	var t Ticket
 	rand.Read(t[:])
-	return &Endpoint{files: files, ticket: t}, t, nil
+	return &Endpoint{files: files, ticket: t, handles: make(map[uint64]bool)}, t, nil
 }
 
 func write(w io.Writer, msg proto.Message) error {
@@ -161,6 +165,11 @@ func (p *Endpoint) ServeMonitored(ctx context.Context, c net.Conn, lost context.
 		if res == nil || proto.Size(res) > maxFrame || len(res.RefStatuses) != 0 || res.Outcome != 0 || res.RepairedOperations != 0 || res.ImportedObjects != 0 || ctx.Err() != nil {
 			return ErrPipe
 		}
+		if q.GetOpen() != nil && res.Errno == 0 && res.ErrorCode == "" {
+			if err := p.opened(res.HandleId); err != nil {
+				return err
+			}
+		}
 		out := proto.Clone(res).(*pb.FsResponse)
 		out.ReqSeq = seq
 		out.MutSeq = 0
@@ -168,6 +177,11 @@ func (p *Endpoint) ServeMonitored(ctx context.Context, c net.Conn, lost context.
 		out.ProtoReflect().SetUnknown(nil)
 		if e = write(c, out); e != nil {
 			return e
+		}
+		if closeOp := q.GetClose(); closeOp != nil {
+			if res.Errno != 0 || res.ErrorCode != "" || !p.released(closeOp.HandleId) {
+				return ErrPipe
+			}
 		}
 	}
 	return ErrPipe
@@ -228,4 +242,50 @@ func (c *Client) Call(ctx context.Context, q *pb.FsRequest) (*pb.FsResponse, err
 	}
 	res.ReqSeq = 0
 	return &res, nil
+}
+
+func (p *Endpoint) opened(id uint64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if id == 0 || p.handles[id] {
+		return ErrPipe
+	}
+	if len(p.handles) == 0 {
+		p.idle = make(chan struct{})
+	}
+	p.handles[id] = true
+	return nil
+}
+
+func (p *Endpoint) released(id uint64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.handles[id] {
+		return false
+	}
+	delete(p.handles, id)
+	if len(p.handles) == 0 {
+		close(p.idle)
+		p.idle = nil
+	}
+	return true
+}
+
+// WaitReleased runs after Git exits. FUSE may still be delivering Release
+// for files Git closed. Keep the adapter alive until their replies are sent.
+func (p *Endpoint) WaitReleased(ctx context.Context, lost <-chan struct{}) error {
+	p.mu.Lock()
+	idle := p.idle
+	p.mu.Unlock()
+	if idle == nil {
+		return nil
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-lost:
+		return ErrPipe
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

@@ -210,6 +210,9 @@ func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 			return err
 		}
 	}
+	if err = j.files.WaitReleased(run, p.Lost()); err != nil {
+		return err
+	}
 	select {
 	case <-p.Lost():
 		return filepipe.ErrPipe

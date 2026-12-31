@@ -170,3 +170,88 @@ func TestInvalidRemoteReply(t *testing.T) {
 		c.Close()
 	}
 }
+
+type delayedClose struct {
+	entered, resume chan struct{}
+}
+
+func (d delayedClose) Call(ctx context.Context, q *pb.FsRequest) (*pb.FsResponse, error) {
+	if q.GetOpen() != nil {
+		return &pb.FsResponse{HandleId: 7}, nil
+	}
+	if q.GetClose().GetHandleId() != 7 {
+		return nil, ErrPipe
+	}
+	close(d.entered)
+	select {
+	case <-d.resume:
+		return &pb.FsResponse{}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestWaitReleased(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	d := delayedClose{make(chan struct{}), make(chan struct{})}
+	ep, ticket, err := New(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, r := net.Pipe()
+	defer r.Close()
+	done := make(chan error, 1)
+	go func() { done <- ep.Serve(ctx, l) }()
+	c, err := Connect(r, ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Call(ctx, &pb.FsRequest{Op: &pb.FsRequest_Open{Open: &pb.FsOpenOp{RelPath: "HEAD"}}}); err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan error, 1)
+	go func() {
+		_, e := c.Call(ctx, &pb.FsRequest{Op: &pb.FsRequest_Close{Close: &pb.FsCloseOp{HandleId: 7}}})
+		released <- e
+	}()
+	select {
+	case <-d.entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	expired, stop := context.WithCancel(ctx)
+	stop()
+	if err := ep.WaitReleased(expired, nil); err != context.Canceled {
+		t.Fatal(err)
+	}
+	if err := ep.WaitReleased(ctx, expired.Done()); err != ErrPipe {
+		t.Fatal(err)
+	}
+	close(d.resume)
+	if err := ep.WaitReleased(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-released; err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if err := <-done; !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+}
+
+func TestHandleAccounting(t *testing.T) {
+	ep, _, _ := New(new(files))
+	if ep.opened(0) != ErrPipe || ep.opened(1) != nil || ep.opened(1) != ErrPipe || ep.opened(2) != nil {
+		t.Fatal("open identity")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if ep.released(3) || !ep.released(1) || ep.released(1) || ep.WaitReleased(ctx, nil) != context.Canceled {
+		t.Fatal("premature release")
+	}
+	if !ep.released(2) || ep.WaitReleased(t.Context(), nil) != nil || ep.opened(1) != nil || ep.WaitReleased(ctx, nil) != context.Canceled {
+		t.Fatal("reuse")
+	}
+}
