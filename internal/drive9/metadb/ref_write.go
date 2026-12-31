@@ -79,6 +79,9 @@ func (a *Authority) writeRef(ctx context.Context, op *gateway.Operation, r gatew
 }
 
 func (q policyRead) writable(ctx context.Context, target readTarget) error {
+	return q.checkRepository(ctx, target, true)
+}
+func (q policyRead) checkRepository(ctx context.Context, target readTarget, write bool) error {
 	var owner int64
 	var name, full, branch string
 	var archived, disabled bool
@@ -88,7 +91,7 @@ func (q policyRead) writable(ctx context.Context, target readTarget) error {
 	if owner != target.owner || name != target.name || full != "owner-"+target.space+"/"+name {
 		return errState
 	}
-	if archived || disabled {
+	if disabled || write && archived {
 		return gateway.ErrDenied
 	}
 	return nil

@@ -132,7 +132,7 @@ func RESTRead(s *pb.SessionStart) (RESTRequest, error) {
 		}
 		r.Owner, r.Repo = p.Space, p.ScopedRepoName
 		return r, nil
-	case "GET " + repoPath + "/branches", "GET " + repoPath + "/branches/*/protection", "GET " + repoPath, "GET " + repoPath + "/branches/*", "GET " + repoPath + "/git/ref/heads/*", "GET " + repoPath + "/git/refs/heads/*":
+	case "GET " + repoPath + "/pulls", "GET " + repoPath + "/pulls/{number}", "GET " + repoPath + "/branches", "GET " + repoPath + "/branches/*/protection", "GET " + repoPath, "GET " + repoPath + "/branches/*", "GET " + repoPath + "/git/ref/heads/*", "GET " + repoPath + "/git/refs/heads/*":
 	default:
 		return RESTRequest{}, ErrNotImplemented
 	}
@@ -184,7 +184,7 @@ func RESTSession(s *pb.SessionStart) (RESTRequest, error) {
 	if err != nil {
 		return RESTRequest{}, err
 	}
-	if !r.ProtectionWrite() && !r.RefWrite() {
+	if !r.ProtectionWrite() && !r.RefWrite() && !r.Pull() {
 		return RESTRequest{}, ErrNotImplemented
 	}
 	p := s.GetPrincipal()
@@ -207,6 +207,14 @@ func (r RESTRequest) ProtectionWrite() bool {
 func (r RESTRequest) RefWrite() bool {
 	switch r.Route {
 	case "POST " + repoPath + "/git/refs", "PATCH " + repoPath + "/git/refs/heads/*", "DELETE " + repoPath + "/git/refs/heads/*":
+		return true
+	}
+	return false
+}
+
+func (r RESTRequest) Pull() bool {
+	switch r.Route {
+	case "GET " + repoPath + "/pulls", "GET " + repoPath + "/pulls/{number}", "POST " + repoPath + "/pulls", "PUT " + repoPath + "/pulls/{number}/merge":
 		return true
 	}
 	return false
