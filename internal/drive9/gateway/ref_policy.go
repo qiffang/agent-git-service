@@ -91,8 +91,18 @@ func selectRefs(i receive.Intent, source string, decisions map[receive.Update]Re
 
 // Validate the original batch before filtering. An empty wire batch may
 // result from denials, never from dropping the frozen flags or options.
-func validPublicationSource(f *pb.FrozenPushIntent, source string, i receive.Intent) bool {
+func validPublicationSource(st *pb.SessionStart, source string, i receive.Intent) bool {
+	f := st.GetPushIntent()
 	switch source {
+	case "merge":
+		h := st.GetHttpRequest()
+		route, err := ParseREST(h.GetMethod(), h.GetPath())
+		if err != nil || route.Route != "PUT "+repoPath+"/pulls/{number}/merge" || f != nil || !i.Atomic || len(i.Updates) != 1 || i.PushOptions || len(i.Options) != 0 {
+			return false
+		}
+		u := i.Updates[0]
+		branch, ok := strings.CutPrefix(u.Ref, "refs/heads/")
+		return ok && ValidShortBranch(branch) && u.Old != u.New && mergeOID(u.Old) && mergeOID(u.New)
 	case "go_commit":
 		return f == nil && i.Atomic && len(i.Updates) == 1 && !i.PushOptions && len(i.Options) == 0
 	case "proc_receive":

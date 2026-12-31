@@ -112,7 +112,7 @@ func (op *Operation) bindResolved(ctx context.Context, policy RepositoryPolicy, 
 	if e == nil && repo.writable {
 		if auth, ok := policy.(RefPolicy); ok {
 			repo.refs = func(c context.Context, source string, intent receive.Intent) (map[receive.Update]RefDecision, error) {
-				if !validPublicationSource(op.start.PushIntent, source, intent) {
+				if !validPublicationSource(op.start, source, intent) {
 					return nil, ErrProtocol
 				}
 				return auth.AuthorizeRefs(c, op.Start(), op.MetaAuthEpoch(), req.RepoId, source, slices.Clone(intent.Updates))

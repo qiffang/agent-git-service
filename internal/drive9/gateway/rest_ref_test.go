@@ -96,3 +96,81 @@ func TestRESTRefPublication(t *testing.T) {
 		})
 	}
 }
+
+type mergeGrant struct {
+	policy
+	decision RefDecision
+}
+
+func (g mergeGrant) AuthorizeRefs(_ context.Context, _ *pb.SessionStart, _ uint64, id, source string, u []receive.Update) (map[receive.Update]RefDecision, error) {
+	if source != "merge" || id != "2" || len(u) != 1 {
+		return nil, ErrDenied
+	}
+	return map[receive.Update]RefDecision{u[0]: g.decision}, nil
+}
+
+func TestPublishMerge(t *testing.T) {
+	for _, mode := range []string{"ok", "reject", "force", "cas", "missing", "unknown", "wrong", "inconsistent"} {
+		t.Run(mode, func(t *testing.T) {
+			u := receive.Update{Ref: "refs/heads/main", Old: strings.Repeat("1", 40), New: strings.Repeat("2", 40)}
+			d := RequireFastForward
+			if mode == "reject" {
+				d = RejectRef
+			}
+			if mode == "force" {
+				d = PermitForceOrDelete
+			}
+			s, w, _, st := setup(t, func(ctx context.Context, op *Operation) error {
+				repo, err := op.Repository(ctx, mergeGrant{policy{"demo"}, d}, 1)
+				if err != nil {
+					return err
+				}
+				ok, err := op.PublishMerge(ctx, u)
+				if closeErr := repo.Close(); closeErr != nil {
+					return closeErr
+				}
+				switch mode {
+				case "ok", "cas":
+					if ok != (mode == "ok") || err != nil {
+						t.Error(ok, err)
+					}
+				case "force", "reject":
+					if ok || err != ErrDenied {
+						t.Error(ok, err)
+					}
+				default:
+					if ok || err != receive.ErrUnknown {
+						t.Error(ok, err)
+					}
+				}
+				return op.RespondREST(200, nil)
+			})
+			st.HttpRequest = &pb.HttpRequestMeta{Method: "PUT", Path: "/api/v3/repos/space/demo/pulls/1/merge"}
+			done := run(s, w)
+			w.bindReply(t, 1)
+			if d == RequireFastForward {
+				q := w.next(t).GetFsRequest()
+				pub := q.GetPublishRefs()
+				if pub.GetSource() != "merge" || !pub.Atomic || len(pub.Updates) != 1 || pub.Updates[0].AllowNonFf || pub.Updates[0].NewOid != u.New || pub.Updates[0].OldOid != u.Old {
+					t.Fatal(pub)
+				}
+				ref := &pb.RefPublishStatus{RefName: u.Ref, Ok: mode != "cas", CommittedOid: u.New}
+				out := &pb.FsResponse{ReqSeq: q.ReqSeq, MutSeq: q.MutSeq, RefStatuses: []*pb.RefPublishStatus{ref}}
+				switch mode {
+				case "missing":
+					out.RefStatuses = nil
+				case "wrong":
+					ref.CommittedOid = u.Old
+				case "unknown":
+					out.ErrorCode = "ERR_COMMIT_UNKNOWN"
+				case "inconsistent":
+					out.Outcome = pb.OperationOutcome_OPERATION_OUTCOME_ABORTED
+				}
+				w.reply(out)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

@@ -59,3 +59,48 @@ func (op *Operation) PublishRESTRef(ctx context.Context, u receive.Update, s *Se
 	statuses, err := validateRefs(intent, refs)
 	return statuses[u.Ref], err
 }
+
+// PublishMerge submits once. The caller owns the durable fence and the
+// per-request recovery budget, including any earlier operation it resolved.
+func (op *Operation) PublishMerge(ctx context.Context, u receive.Update) (bool, error) {
+	intent := receive.Intent{Atomic: true, Updates: []receive.Update{u}}
+	if !validPublicationSource(op.start, "merge", intent) {
+		return false, ErrDenied
+	}
+	op.mux.bindMu.Lock()
+	r := op.mux.bound[pb.RepoSlot_REPO_SLOT_PRIMARY]
+	op.mux.bindMu.Unlock()
+	if r == nil || !r.writable {
+		return false, ErrDenied
+	}
+	plan, err := r.planRefs(ctx, intent, "merge")
+	if err != nil {
+		return false, err
+	}
+	if len(plan.Updates) != 1 || plan.Updates[0].AllowNonFf {
+		return false, ErrDenied
+	}
+	res, err := r.call(ctx, &pb.FsRequest{Op: &pb.FsRequest_PublishRefs{PublishRefs: plan}})
+	if err != nil || res == nil || res.Errno != 0 || res.ErrorCode != "" {
+		return false, receive.ErrUnknown
+	}
+	statuses, err := validateRefs(intent, res.RefStatuses)
+	if err != nil {
+		return false, err
+	}
+	ok := statuses[u.Ref]
+	switch res.Outcome {
+	case pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED:
+		if !ok {
+			return false, receive.ErrUnknown
+		}
+	case pb.OperationOutcome_OPERATION_OUTCOME_ABORTED:
+		if ok {
+			return false, receive.ErrUnknown
+		}
+	case pb.OperationOutcome_OPERATION_OUTCOME_UNSPECIFIED:
+	default:
+		return false, receive.ErrUnknown
+	}
+	return ok, nil
+}

@@ -223,7 +223,7 @@ func TestPublicationSource(t *testing.T) {
 			case "commit multiple":
 				i.Updates = append(i.Updates, u)
 			}
-			if validPublicationSource(f, source, i) != (tc == "push" || tc == "commit") {
+			if validPublicationSource(&pb.SessionStart{PushIntent: f}, source, i) != (tc == "push" || tc == "commit") {
 				t.Fatal(tc)
 			}
 		})
@@ -263,6 +263,37 @@ func TestDirectPushNamespaces(t *testing.T) {
 		op, err := selectRefs(receive.Intent{Updates: []receive.Update{a, b}, Atomic: atomic}, "proc_receive", map[receive.Update]RefDecision{a: RequireFastForward, b: RequireFastForward})
 		if err != nil || atomic && len(op.Updates) != 0 || !atomic && (len(op.Updates) != 1 || op.Updates[0].RefName != b.Ref) {
 			t.Fatal(atomic, op, err)
+		}
+	}
+}
+
+func TestMergeSource(t *testing.T) {
+	for _, tc := range []string{"ok", "post", "ref", "frozen", "delete", "force", "multi", "options", "wrong branch", "same"} {
+		st := &pb.SessionStart{HttpRequest: &pb.HttpRequestMeta{Method: "PUT", Path: "/api/v3/repos/space/demo/pulls/1/merge"}}
+		u := receive.Update{Ref: "refs/heads/main", Old: strings.Repeat("1", 40), New: strings.Repeat("2", 40)}
+		i := receive.Intent{Atomic: true, Updates: []receive.Update{u}}
+		switch tc {
+		case "post":
+			st.HttpRequest.Method = "POST"
+		case "ref":
+			st.HttpRequest.Path = "/api/v3/repos/space/demo/branches/main/protection"
+		case "frozen":
+			st.PushIntent = &pb.FrozenPushIntent{}
+		case "delete":
+			i.Updates[0].New = strings.Repeat("0", 40)
+		case "force":
+			i.Atomic = false
+		case "multi":
+			i.Updates = append(i.Updates, u)
+		case "options":
+			i.PushOptions = true
+		case "wrong branch":
+			i.Updates[0].Ref = "refs/tags/x"
+		case "same":
+			i.Updates[0].New = u.Old
+		}
+		if validPublicationSource(st, "merge", i) != (tc == "ok") {
+			t.Fatal(tc)
 		}
 	}
 }
