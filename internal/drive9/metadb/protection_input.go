@@ -6,10 +6,12 @@ import (
 	"strings"
 )
 
-// ReadRESTBody has already checked JSON syntax and the 64 KiB limit.
 // Only the three top-level policy objects may be null.
 func protectionInput(body []byte) (protectionRow, int) {
 	var row protectionRow
+	if !json.Valid(body) {
+		return row, 400
+	}
 	d := json.NewDecoder(bytes.NewReader(body))
 	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
 		return row, 400

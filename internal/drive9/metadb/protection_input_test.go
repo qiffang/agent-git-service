@@ -24,7 +24,7 @@ func TestProtectionInput(t *testing.T) {
 	if status != 0 || again != p || !p.guard.enforceAdmins || !p.guard.needsSignature || !p.guard.allowForce || !p.guard.allowDelete || p.restriction == "" || p.review == "" || p.checks == "" {
 		t.Fatal(string(out), status)
 	}
-	for _, body := range []string{`[]`, `null`, `"x"`, `1`} {
+	for _, body := range []string{`{`, `{"enforce_admins":true`, `{}{}`, `{"enforce_admins":true} garbage`, `{"enforce_admins":true,"bad":`, `[]`, `null`, `"x"`, `1`} {
 		if _, status := protectionInput([]byte(body)); status != 400 {
 			t.Error(body, status)
 		}
