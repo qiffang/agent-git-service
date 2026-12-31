@@ -58,7 +58,7 @@ func newProcessLeaf(parent *os.File, r Resources) (*processLeaf, error) {
 		g.dir = os.NewFile(uintptr(fd), g.name)
 		err = configureLeaf(r, g.write, g.read)
 		if err == nil {
-			err = probeLeaf(g.read, g.write)
+			err = probeLeaf(g.read, g.writable)
 		}
 	}
 	if err != nil {
@@ -74,6 +74,14 @@ func (g *processLeaf) open(name string, flags int) (*os.File, error) {
 	}
 	return os.NewFile(uintptr(fd), name), nil
 }
+func (g *processLeaf) writable(name string) error {
+	f, err := g.open(name, unix.O_WRONLY)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
 func (g *processLeaf) write(name, value string) error {
 	f, e := g.open(name, unix.O_WRONLY)
 	if e != nil {

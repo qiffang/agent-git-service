@@ -186,7 +186,7 @@ func TestSupervisedPreflightRollback(t *testing.T) {
 						return "populated 1\n", nil
 					}
 					return "populated 0\n", nil
-				}, func(string, string) error { return os.ErrPermission })
+				}, func(string) error { return os.ErrPermission })
 				return nil, rollbackLeaf(err, c.remove, c.closeDir)
 			}}
 			err := p.Run(t.Context(), "t", g, func(context.Context) error { t.Error("started"); return nil })

@@ -104,6 +104,12 @@ func TestRemoveRetriesWithOpenLeaf(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := probeLeaf(g.read, g.writable); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(dir + "/cgroup.kill"); err != nil || len(data) != 0 {
+		t.Fatal("preflight wrote kill", data, err)
+	}
 	if !errors.Is(g.remove(), ErrResidual) || g.verify() != nil || g.kill() != nil {
 		t.Fatal("lost handle after failed removal")
 	}

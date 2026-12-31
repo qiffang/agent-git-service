@@ -66,9 +66,9 @@ func TestProbeLeaf(t *testing.T) {
 				t.Fatal(name)
 			}
 			return tc.events, tc.readErr
-		}, func(name, value string) error {
-			if name != "cgroup.kill" || value != "1" {
-				t.Fatal(name, value)
+		}, func(name string) error {
+			if name != "cgroup.kill" {
+				t.Fatal(name)
 			}
 			called = true
 			return tc.killErr

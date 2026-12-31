@@ -799,7 +799,8 @@ retain the slot. This check covers tasks only. Namespace, FUSE and
 pipe cleanup still require separate evidence. Linux Operation.ReadHTTP and Operation.PushHTTP wrap
 the caller's resource group with Pool.Supervise. The delegated parent
 must outlive the pool and all pending teardown. Construction checks for
-an empty leaf and exercises cgroup.kill before allowing the first launch.
+an empty leaf and opens cgroup.kill for writing without sending a kill.
+A pre-launch kill can terminate the first child before exec.
 Both init and adapter use the same leaf. Stop serializes with Start of
 each command and closes launch admission before killing the group.
 Verify runs after the operation and all stop calls have joined. A valid

@@ -64,9 +64,9 @@ func configureLeaf(r Resources, write func(string, string) error, read func(stri
 	return nil
 }
 
-// Probe the actual kill operation only on a freshly created, empty,
-// exclusively owned leaf. Reject unavailable controls before launch.
-func probeLeaf(read func(string) (string, error), write func(string, string) error) error {
+// Check write access without sending a kill before CLONE_INTO_CGROUP.
+// A pre-launch kill can terminate the new child before exec.
+func probeLeaf(read func(string) (string, error), writable func(string) error) error {
 	events, err := read("cgroup.events")
 	if err != nil {
 		return err
@@ -74,5 +74,5 @@ func probeLeaf(read func(string) (string, error), write func(string, string) err
 	if err = checkEmpty(events); err != nil {
 		return ErrUnavailable
 	}
-	return write("cgroup.kill", "1")
+	return writable("cgroup.kill")
 }
