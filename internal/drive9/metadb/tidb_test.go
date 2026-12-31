@@ -444,6 +444,12 @@ func TestTiDBLatestStatusPlans(t *testing.T) {
 }
 
 func TestTiDBOwner(t *testing.T) {
+	for _, kind := range []string{"workspace_owner", "scoped_api_key", "credential_lineage"} {
+		t.Run(kind, func(t *testing.T) { testTiDBCreation(t, kind) })
+	}
+}
+
+func testTiDBCreation(t *testing.T, kind string) {
 	dsn := os.Getenv("DRIVE9_AGS_ISOLATED_TEST_DSN")
 	if dsn == "" {
 		t.Skip("isolated TiDB fixture required")
@@ -480,6 +486,19 @@ func TestTiDBOwner(t *testing.T) {
 		return r
 	}
 	starts := [2]*pb.SessionStart{makeStart("a"), makeStart("b")}
+	for _, s := range starts {
+		s.Principal.SubjectType = kind
+		switch kind {
+		case "scoped_api_key":
+			s.Principal.ApiKeyId = "k"
+			s.Principal.SubjectId = "drive9_apikey:k"
+		case "credential_lineage":
+			s.Principal.SubjectId = "iam:actor"
+		}
+	}
+	if shardFor("a") == shardFor("b") {
+		t.Fatal("expected distinct gate shards")
+	}
 	var wg sync.WaitGroup
 	begin := make(chan struct{})
 	for i, a := range replicas {
@@ -542,6 +561,9 @@ func TestTiDBOwner(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+	if epoch, err := replicas[0].Admit(ctx, makeStart("c")); err != nil || epoch != 1 {
+		t.Fatal("real owner after creation", err)
+	}
 	for _, fs := range []string{"ws", "other"} {
 		e := replicas[0].run(ctx, scope{tenant, fs}, func(ctx context.Context, tx *sql.Tx) error {
 			var n int64
@@ -561,7 +583,15 @@ func TestTiDBOwner(t *testing.T) {
 			if e := tx.QueryRowContext(ctx, lockSequence, tenant, fs, "user").Scan(&n); e != nil {
 				return e
 			}
-			if fs == "ws" && n != 2 || fs == "other" && n != 1 {
+			want := int64(2)
+			if kind != "workspace_owner" && fs == "ws" {
+				want = 3
+				var id int64
+				if err := tx.QueryRowContext(ctx, mapping, tenant, fs, kind, starts[0].Principal.SubjectId, 3).Scan(&id); err != nil || id != 2 {
+					return errState
+				}
+			}
+			if fs == "ws" && n != want || fs == "other" && n != 1 {
 				return errState
 			}
 			login, ue := ownerLogin(ctx, tx, scope{tenant, fs}, 1)

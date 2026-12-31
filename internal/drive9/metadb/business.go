@@ -42,10 +42,11 @@ func enrollUser(ctx context.Context, tx *sql.Tx, k scope, id int64, space string
 // recovery after a lost creation reply. No branch override is sent by AGS.
 func (d *discovery) registerRepository(ctx context.Context, tx *sql.Tx) error {
 	k := d.k
-	sub, err := gateway.ForegroundSubject(d.start)
+	_, err := gateway.ForegroundSubject(d.start)
 	if err != nil {
 		return err
 	}
+	sub := workspaceOwner(k)
 	var user int64
 	gen := d.start.Scope.FsGeneration
 	if err = tx.QueryRowContext(ctx, mapping, k.tenant, k.fs, sub.Type, sub.ID, gen).Scan(&user); err != nil {

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math"
+	"net/url"
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
@@ -154,4 +155,8 @@ func verifyOwner(ctx context.Context, tx *sql.Tx, k scope, space string, user, g
 		return errState
 	}
 	return nil
+}
+
+func workspaceOwner(k scope) gateway.Subject {
+	return gateway.Subject{TenantID: k.tenant, FSID: k.fs, Type: "workspace_owner", ID: "drive9_owner:" + url.QueryEscape(k.fs)}
 }

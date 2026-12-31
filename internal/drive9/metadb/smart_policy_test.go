@@ -166,6 +166,14 @@ func TestSmartPolicyRejects(t *testing.T) {
 	s.Principal.SubjectType = "credential_lineage"
 	s.Principal.SubjectId = "issuer:id"
 	f.owner.repo.ready = false
+	if err := p.Authorize(t.Context(), s, 9, 7); !errors.Is(err, errState) {
+		t.Fatal("key shares owner ID", err)
+	}
+	f.owner.owner = 8
+	if err := p.Authorize(t.Context(), s, 9, 7); err != nil {
+		t.Fatal(err)
+	}
+	s.Principal.AllowedActions = []string{"read", "write"}
 	check()
 	s.Scope = nil
 	check()

@@ -16,6 +16,8 @@ import (
 )
 
 type ownerRows struct {
+	delayedMapping                      bool
+	sequenceLocks                       int
 	subjectType, subjectID              string
 	login, fullName                     string
 	repoNext                            int64
@@ -45,6 +47,11 @@ func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) 
 		}
 		return &row{data: []driver.Value{d.owner, d.enabled, 3 + d.genOffset}, done: d.owner == 0}, nil
 	case mapping:
+		// Replay the initial miss seen by the other shard before the winner committed.
+		if d.delayedMapping {
+			d.delayedMapping = false
+			return &row{done: true}, nil
+		}
 		kind, id := d.subjectType, d.subjectID
 		if kind == "" {
 			kind, id = "workspace_owner", "drive9_owner:ws"
@@ -71,6 +78,7 @@ func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) 
 		if f.locks != 1 || a[2].Value != "user" {
 			f.t.Fatal("sequence order")
 		}
+		d.sequenceLocks++
 		return &row{data: []driver.Value{d.next}, done: d.next == 0}, nil
 	}
 	panic(q)
@@ -353,8 +361,13 @@ func TestKeyAdmission(t *testing.T) {
 				if err = a.Check(t.Context(), s, epoch); err != nil {
 					t.Fatal(err)
 				}
+				f.owner.delayedMapping = true
+				firstShard := shardFor(s.OpId)
+				for shardFor(s.OpId) == firstShard {
+					s.OpId += "b"
+				}
 				s.SessionId = strings.Repeat("b", 64)
-				if _, err = a.Admit(t.Context(), s); err != nil || f.owner.user != 9 || f.owner.next != 10 || f.owner.login != tc.login || f.owner.owner != 8 {
+				if _, err = a.Admit(t.Context(), s); err != nil || f.owner.user != 9 || f.owner.next != 10 || f.owner.login != tc.login || f.owner.owner != 8 || f.owner.sequenceLocks != 2 || f.owner.delayedMapping {
 					t.Fatal(err, f.owner)
 				}
 			})

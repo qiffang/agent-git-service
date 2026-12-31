@@ -57,11 +57,11 @@ func ParseSmart(start *pb.SessionStart) (SmartRequest, error) {
 	return r, nil
 }
 
-// OwnerDiscovery allows enrollment only during push discovery. The server
-// can narrow an owner credential to one repository before the first push.
+// OwnerDiscovery allows enrollment only during push discovery. The caller
+// may be a create-enabled key, distinct from the space owner.
 func OwnerDiscovery(start *pb.SessionStart) (SmartRequest, error) {
-	sub, e := ForegroundSubject(start)
-	if e != nil || sub.Type != "workspace_owner" || !slices.Contains(start.Principal.AllowedActions, "create") {
+	_, e := ForegroundSubject(start)
+	if e != nil || !slices.Contains(start.Principal.AllowedActions, "create") {
 		return SmartRequest{}, ErrDenied
 	}
 	r, e := ParseSmart(start)

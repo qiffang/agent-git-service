@@ -111,7 +111,7 @@ func (q policyRead) checkAccess(ctx context.Context, s *pb.SessionStart, r gatew
 	if e != nil {
 		return e
 	}
-	if s.Principal.SubjectType == "workspace_owner" && owner != uid {
+	if (s.Principal.SubjectType == "workspace_owner") != (owner == uid) {
 		return errState
 	}
 	var repo reservation
@@ -120,7 +120,7 @@ func (q policyRead) checkAccess(ctx context.Context, s *pb.SessionStart, r gatew
 		return e
 	}
 	if !repo.ready {
-		if _, e = gateway.OwnerDiscovery(s); e != nil || uid != owner {
+		if _, e = gateway.OwnerDiscovery(s); e != nil {
 			return gateway.ErrDenied
 		}
 		return nil

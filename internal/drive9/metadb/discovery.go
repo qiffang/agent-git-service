@@ -33,7 +33,7 @@ type discovery struct {
 	creating bool
 }
 
-// OpenOwnerDiscovery is only for owner push discovery. The caller must
+// OpenOwnerDiscovery is for create-authorized push discovery. The caller must
 // close the returned session. An ambiguous bind leaves its reservation
 // pending so the next authorized discovery can query the original result.
 func (a *Authority) OpenOwnerDiscovery(ctx context.Context, op *gateway.Operation, s *gateway.Server, client pb.Drive9GitBackendClient) (*gitstore.RepoSession, error) {
@@ -216,7 +216,7 @@ func (a *Authority) ResolveRepository(ctx context.Context, start *pb.SessionStar
 	return &pb.BindRepoRequest{Slot: slot, Space: route.Space, RepoName: route.Repo, RepoId: strconv.FormatInt(d.current.id, 10), Mode: mode}, nil
 }
 
-// Only owner push discovery with create permission may reserve a name.
+// Only push discovery with create permission may reserve a name.
 // Any failure in that path is final, including an unknown creation result.
 func (a *Authority) openSmartRead(ctx context.Context, op *gateway.Operation, server *gateway.Server, backend pb.Drive9GitBackendClient) (*gitstore.RepoSession, error) {
 	start := op.Start()

@@ -214,7 +214,7 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 	var epoch uint64
 	var user int64
 	var enrollmentEpoch uint64
-	if admit && sub.Type == "workspace_owner" {
+	if admit {
 		enrollmentEpoch, err = a.enrollment(ctx, k, start)
 		if err != nil {
 			return 0, err
@@ -233,17 +233,28 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 		if v.deleted || v.generation != start.Scope.FsGeneration || !admit && epoch != expected {
 			return gateway.ErrDenied
 		}
-		var newSubject bool
+		var newSubject, newOwner bool
+		var owner int64
 		if enrollmentEpoch != 0 {
 			if epoch != enrollmentEpoch || start.Limits.DeadlineUnixMs <= time.Now().UnixMilli() {
 				return gateway.ErrDenied
 			}
-			user, newSubject, e = reserveOwner(ctx, tx, k, sub, start.Principal.Space, v.generation)
-			if e == nil {
-				e = enrollUser(ctx, tx, k, user, start.Principal.Space, newSubject)
-			}
+			owner, newOwner, e = reserveOwner(ctx, tx, k, workspaceOwner(k), start.Principal.Space, v.generation)
 			if e != nil {
 				return e
+			}
+			if e = enrollUser(ctx, tx, k, owner, start.Principal.Space, newOwner); e != nil {
+				return e
+			}
+			user, newSubject = owner, newOwner
+			if sub.Type != "workspace_owner" {
+				user, newSubject, e = enrollKey(ctx, tx, k, sub, v.generation)
+				if e != nil {
+					return e
+				}
+				if user == owner {
+					return errState
+				}
 			}
 		} else {
 			e = tx.QueryRowContext(ctx, mapping, k.tenant, k.fs, sub.Type, sub.ID, v.generation).Scan(&user)
@@ -281,7 +292,11 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 			return gateway.ErrDenied
 		}
 		if e == nil && newSubject {
-			return exactlyOne(tx.ExecContext(ctx, insertSubject, k.tenant, k.fs, sub.Type, sub.ID, user, v.generation))
+			e = exactlyOne(tx.ExecContext(ctx, insertSubject, k.tenant, k.fs, sub.Type, sub.ID, user, v.generation))
+		}
+		if e == nil && newOwner && sub.Type != "workspace_owner" {
+			o := workspaceOwner(k)
+			return exactlyOne(tx.ExecContext(ctx, insertSubject, k.tenant, k.fs, o.Type, o.ID, owner, v.generation))
 		}
 		return e
 	})

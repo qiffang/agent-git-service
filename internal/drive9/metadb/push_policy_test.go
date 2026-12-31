@@ -202,6 +202,9 @@ func TestDrive9PushRoles(t *testing.T) {
 			d, f, s, _ := creationSetup(t)
 			f.owner.repo = reservation{id: 10, op: "create:old", ready: true}
 			f.owner.subjectType, f.owner.subjectID = tc.kind, tc.id
+			if tc.kind != "workspace_owner" {
+				f.owner.owner = 8
+			}
 			f.fail = tc.scenario
 			s.Principal.SubjectType, s.Principal.SubjectId = tc.kind, tc.id
 			if tc.kind == "scoped_api_key" {

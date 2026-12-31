@@ -42,7 +42,7 @@ func TestOwnerDiscoveryRejects(t *testing.T) {
 		case "readonly":
 			s.Principal.WorkspaceReadOnly = true
 		case "type":
-			s.Principal.SubjectType = "credential_lineage"
+			s.Principal.SubjectType = "unknown"
 			s.Principal.SubjectId = "oidc:owner"
 		case "subject":
 			s.Principal.SubjectId = "drive9_owner:other"
