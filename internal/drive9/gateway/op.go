@@ -74,7 +74,7 @@ func (op *Operation) bindResolved(ctx context.Context, policy RepositoryPolicy, 
 	if err := op.mux.guard(); err != nil {
 		return nil, "", err
 	}
-	req, e := policy.ResolveRepository(ctx, op.Start(), op.epoch, slot)
+	req, e := policy.ResolveRepository(ctx, op.Start(), op.MetaAuthEpoch(), slot)
 	if e != nil {
 		return nil, "", e
 	}
@@ -115,7 +115,7 @@ func (op *Operation) bindResolved(ctx context.Context, policy RepositoryPolicy, 
 				if !validPublicationSource(op.start.PushIntent, source, intent) {
 					return nil, ErrProtocol
 				}
-				return auth.AuthorizeRefs(c, op.Start(), op.epoch, req.RepoId, source, slices.Clone(intent.Updates))
+				return auth.AuthorizeRefs(c, op.Start(), op.MetaAuthEpoch(), req.RepoId, source, slices.Clone(intent.Updates))
 			}
 		}
 	}

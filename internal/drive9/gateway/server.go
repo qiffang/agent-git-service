@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
@@ -42,10 +43,11 @@ type Server struct {
 }
 
 type Operation struct {
-	res   response
-	start *pb.SessionStart
-	mux   *mux
-	epoch uint64
+	res      response
+	start    *pb.SessionStart
+	mux      *mux
+	admitted uint64
+	epoch    atomic.Uint64
 }
 
 func New(token string, a Authority, h Handler) (*Server, error) {
@@ -149,6 +151,8 @@ func (s *Server) Handle(w pb.AGSGateway_HandleServer) error {
 	if e != nil || epoch == 0 {
 		return rejectAuthority(e)
 	}
+	op := &Operation{start: start, admitted: epoch}
+	op.epoch.Store(epoch)
 	check := func(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -156,7 +160,7 @@ func (s *Server) Handle(w pb.AGSGateway_HandleServer) error {
 		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
 		begin := time.Now()
-		if err := s.authority.Check(ctx, start, epoch); err != nil {
+		if err := s.authority.Check(ctx, start, op.epoch.Load()); err != nil {
 			return err
 		}
 		if time.Since(begin) >= time.Second {
@@ -175,7 +179,7 @@ func (s *Server) Handle(w pb.AGSGateway_HandleServer) error {
 		return status.Error(codes.InvalidArgument, "invalid session limits")
 	}
 	defer m.cancel(context.Canceled)
-	op := &Operation{start: start, mux: m, epoch: epoch}
+	op.mux = m
 	if err := s.handle(m.ctx, op); err != nil || m.guard() != nil || !op.res.complete() || !m.drained() {
 		return status.Error(codes.Aborted, "operation aborted")
 	}
@@ -185,3 +189,20 @@ func (s *Server) Handle(w pb.AGSGateway_HandleServer) error {
 func (op *Operation) Start() *pb.SessionStart { return proto.Clone(op.start).(*pb.SessionStart) }
 
 func (op *Operation) Read(b []byte) (int, error) { return op.mux.Read(b) }
+
+// MetaAuthEpoch returns the expected metadata epoch for this stream.
+func (op *Operation) MetaAuthEpoch() uint64 { return op.epoch.Load() }
+
+// AdvanceOwnPolicyEpoch is called only after committing the policy, all
+// permission gates and this session together. Never adopt another change.
+func (op *Operation) AdvanceOwnPolicyEpoch(from, to uint64) bool {
+	if from == 0 || from != op.admitted || to == 0 || to != from+1 {
+		return false
+	}
+	h := op.start.HttpRequest
+	r, err := ParseREST(h.Method, h.Path)
+	if err != nil || (r.Route != "PUT "+repoPath+"/branches/*/protection" && r.Route != "DELETE "+repoPath+"/branches/*/protection") {
+		return false
+	}
+	return op.epoch.CompareAndSwap(from, to)
+}

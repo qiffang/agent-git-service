@@ -400,3 +400,67 @@ func TestInitializationFields(t *testing.T) {
 		t.Fatal(out, e)
 	}
 }
+
+type policyEpochAuth struct {
+	*auth
+	current atomic.Uint64
+}
+
+func (a *policyEpochAuth) Check(ctx context.Context, _ *pb.SessionStart, v uint64) error {
+	if a.current.Load() != v {
+		return ErrDenied
+	}
+	return ctx.Err()
+}
+
+func TestOwnPolicyEpoch(t *testing.T) {
+	for _, tc := range []struct {
+		method  string
+		revoked bool
+	}{{"PUT", false}, {"DELETE", false}, {"DELETE", true}} {
+		a := new(policyEpochAuth)
+		a.current.Store(9)
+		s, w, base, st := setup(t, func(_ context.Context, op *Operation) error {
+			if op.MetaAuthEpoch() != 9 || op.AdvanceOwnPolicyEpoch(8, 9) || op.AdvanceOwnPolicyEpoch(9, 11) {
+				t.Fatal("invalid advance")
+			}
+			a.current.Store(10)
+			if !op.AdvanceOwnPolicyEpoch(9, 10) || op.AdvanceOwnPolicyEpoch(9, 10) || op.AdvanceOwnPolicyEpoch(10, 11) || op.MetaAuthEpoch() != 10 {
+				t.Fatal("expected exactly one advance")
+			}
+			if tc.revoked {
+				a.current.Store(11)
+			}
+			return op.RespondREST(204, nil)
+		})
+		a.auth = base
+		s.authority = a
+		st.HttpRequest = &pb.HttpRequestMeta{Method: tc.method, Path: "/api/v3/repos/space/demo/branches/main/protection"}
+		st.Limits.MaxFrameBytes = 4096
+		err := s.Handle(w)
+		if len(w.out) == 0 || (<-w.out).GetStarted().GetMetaAuthEpoch() != 9 {
+			t.Fatal("incorrect admission")
+		}
+		if tc.revoked {
+			if status.Code(err) != codes.Aborted || len(w.out) != 0 {
+				t.Fatalf("revocation: %v, frames %d", err, len(w.out))
+			}
+		} else if err != nil || w.next(t).GetHttpResponseHead().GetStatusCode() != 204 || !w.next(t).GetHttpResponseChunk().GetEof() || !w.next(t).GetFinish().GetCompleted() {
+			t.Fatalf("own commit: %v", err)
+		}
+	}
+}
+
+func TestRejectUnrelatedEpochAdvance(t *testing.T) {
+	op := &Operation{start: &pb.SessionStart{HttpRequest: &pb.HttpRequestMeta{Method: "GET", Path: "/api/v3/repos/space/demo/branches/main/protection"}}, admitted: 9}
+	op.epoch.Store(9)
+	if op.AdvanceOwnPolicyEpoch(9, 10) {
+		t.Fatal("read advanced epoch")
+	}
+	op.start.HttpRequest.Method = "PUT"
+	op.admitted = ^uint64(0)
+	op.epoch.Store(op.admitted)
+	if op.AdvanceOwnPolicyEpoch(op.admitted, 0) {
+		t.Fatal("epoch wrapped")
+	}
+}
