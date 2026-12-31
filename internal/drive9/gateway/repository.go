@@ -3,8 +3,11 @@ package gateway
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"os"
+	"slices"
+	"syscall"
 
 	"sync"
 	"sync/atomic"
@@ -32,6 +35,7 @@ type repository struct {
 	attached atomic.Bool
 	mu       sync.Mutex
 	sealed   bool
+	keeps    packKeeps
 	dirty    map[uint64]bool
 	failed   error
 }
@@ -159,19 +163,65 @@ func (r *repository) call(ctx context.Context, in *pb.FsRequest) (*pb.FsResponse
 		}
 	}
 	if mut && r.sealed {
+		// Git still unlinks its lock after proc-receive. Only this exact
+		// marker was already removed under the same lock before sealing.
+		if rm := in.GetRemove(); rm != nil && !rm.Directory && r.keeps.cleaned[rm.RelPath] {
+			if err := r.Check(ctx, true); err != nil {
+				return nil, err
+			}
+			return &pb.FsResponse{Errno: int32(syscall.ENOENT)}, nil
+		}
 		return nil, ErrProtocol
 	}
 	if e := r.Check(ctx, mut); e != nil {
 		return nil, e
 	}
 	if in.GetPublishRefs() != nil {
+		for _, name := range slices.Sorted(maps.Keys(r.keeps.active)) {
+			rm := &pb.FsRequest{Op: &pb.FsRequest_Remove{Remove: &pb.FsRemoveOp{RelPath: name}}}
+			if _, err := r.exchangeLocked(ctx, rm, true); err != nil {
+				return nil, err
+			}
+			if r.keeps.active[name] {
+				r.failed = ErrProtocol
+				return nil, ErrProtocol
+			}
+			if err := r.Check(ctx, true); err != nil {
+				return nil, err
+			}
+		}
 		r.sealed = true
 	}
+	if mut && r.attached.Load() && r.keeps.needsProbe(in) {
+		probe := proto.Clone(in).(*pb.FsRequest)
+		if o := probe.GetOpen(); o != nil {
+			o.Exclusive = true
+		} else {
+			probe.GetRename().NoReplace = true
+		}
+		res, err := r.exchangeLocked(ctx, probe, true)
+		if err != nil || res.Errno != int32(syscall.EEXIST) {
+			return res, err
+		}
+		if err := r.Check(ctx, true); err != nil {
+			return nil, err
+		}
+		if in.GetOpen() != nil {
+			in = proto.Clone(in).(*pb.FsRequest)
+			in.GetOpen().Create = false
+			mut = in.GetOpen().Flags != pb.OpenFlags_OPEN_RDONLY || in.GetOpen().Trunc
+		}
+	}
+	return r.exchangeLocked(ctx, in, mut)
+}
+
+func (r *repository) exchangeLocked(ctx context.Context, in *pb.FsRequest, mut bool) (*pb.FsResponse, error) {
 	callctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(r.ctx, cancel)
 	defer stop()
 	req := proto.Clone(in).(*pb.FsRequest)
+	track := mut && r.attached.Load()
 	frame, e := r.m.exchange(callctx, func(seq uint64) *pb.AGSFrame {
 		req.ReqSeq = seq
 		req.Slot = r.slot
@@ -186,6 +236,9 @@ func (r *repository) call(ctx context.Context, in *pb.FsRequest) (*pb.FsResponse
 		return nil, e
 	}
 	res := frame.GetFsResponse()
+	if track {
+		r.keeps.record(req, res)
+	}
 	if res.Errno != 0 || res.ErrorCode != "" {
 		switch req.Op.(type) {
 		case *pb.FsRequest_WriteAt, *pb.FsRequest_Flush, *pb.FsRequest_Fsync, *pb.FsRequest_Close, *pb.FsRequest_Truncate:

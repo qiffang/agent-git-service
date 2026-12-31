@@ -517,3 +517,233 @@ func (policy) AuthorizeRefs(_ context.Context, _ *pb.SessionStart, _ uint64, _, 
 	}
 	return d, nil
 }
+
+func TestReceivePackKeep(t *testing.T) {
+	name := "pack-" + strings.Repeat("a", 40) + ".keep"
+	dst := "objects/pack/" + name
+	for _, tc := range []string{"ok", "exists", "unrelated", "remove error", "moved"} {
+		t.Run(tc, func(t *testing.T) {
+			s, w, _, _ := setup(t, func(ctx context.Context, op *Operation) error {
+				r, _, err := op.bind(ctx, policy{"repo"}, 1)
+				if err != nil {
+					return err
+				}
+				defer r.Close()
+				r.attached.Store(true)
+				src := "objects/tmp_objdir-incoming-ABC123/pack/" + name
+				target := dst
+				if tc == "unrelated" {
+					target += ".other"
+				}
+				if _, err = r.Call(ctx, &pb.FsRequest{Op: &pb.FsRequest_Link{Link: &pb.FsLinkOp{OldRelPath: src, NewRelPath: target}}}); err != nil {
+					return err
+				}
+				if tc == "moved" {
+					if _, err = r.Call(ctx, &pb.FsRequest{Op: &pb.FsRequest_Rename{Rename: &pb.FsRenameOp{OldRelPath: dst, NewRelPath: "tmp"}}}); err != nil {
+						return err
+					}
+				}
+				_, err = r.call(ctx, &pb.FsRequest{Op: &pb.FsRequest_PublishRefs{PublishRefs: &pb.FsPublishRefsOp{Source: "proc_receive"}}})
+				if tc == "remove error" {
+					if err != ErrProtocol || r.failed == nil || r.sealed {
+						t.Error("failed cleanup", err)
+					}
+					return ErrProtocol
+				}
+				if err != nil {
+					return err
+				}
+				for _, rm := range []*pb.FsRemoveOp{{RelPath: dst}, {RelPath: dst}, {RelPath: dst, Directory: true}, {RelPath: dst + ".other"}} {
+					res, e := r.Call(ctx, &pb.FsRequest{Op: &pb.FsRequest_Remove{Remove: rm}})
+					if tc == "ok" && rm.RelPath == dst && !rm.Directory {
+						if e != nil || res.GetErrno() != 2 {
+							t.Error(res, e)
+						}
+					} else if e != ErrProtocol {
+						t.Error("unexpected unsealed remove", rm, e)
+					}
+				}
+				if _, err = io.ReadAll(op); err != nil {
+					return err
+				}
+				if err = op.Respond(200, nil); err != nil {
+					return err
+				}
+				return op.WriteBody(nil, true)
+			})
+			w.body("abcd", true)
+			done := run(s, w)
+			w.bindReply(t, 1)
+			for mut := uint64(1); ; mut++ {
+				q := w.next(t).GetFsRequest()
+				if q.GetMutSeq() != mut || q.ReqSeq != mut+1 {
+					t.Fatal(q)
+				}
+				res := &pb.FsResponse{ReqSeq: q.ReqSeq, MutSeq: mut}
+				switch {
+				case mut == 1:
+					if q.GetLink() == nil {
+						t.Fatal(q)
+					}
+					if tc == "exists" {
+						res.Errno = 17
+					}
+				case mut == 2 && tc == "moved":
+					if q.GetRename() == nil {
+						t.Fatal(q)
+					}
+				case mut == 2 && (tc == "ok" || tc == "remove error"):
+					if q.GetRemove().GetRelPath() != dst || q.GetRemove().Directory {
+						t.Fatal(q)
+					}
+					if tc == "remove error" {
+						res.Errno = 5
+					}
+				default:
+					if q.GetPublishRefs() == nil {
+						t.Fatal(q)
+					}
+				}
+				w.reply(res)
+				if q.GetPublishRefs() != nil || res.Errno == 5 {
+					break
+				}
+			}
+			if e := <-done; (e != nil) != (tc == "remove error") {
+				t.Fatal(e)
+			}
+		})
+	}
+}
+
+func TestPackKeepOwnership(t *testing.T) {
+	dst := "objects/pack/pack-" + strings.Repeat("0", 40) + ".keep"
+	var k packKeeps
+	ok := &pb.FsResponse{}
+	missing := &pb.FsResponse{Errno: 2, ErrorCode: "ERR_NOT_FOUND"}
+	rm := &pb.FsRequest{Op: &pb.FsRequest_Remove{Remove: &pb.FsRemoveOp{RelPath: dst}}}
+	k.record(rm, missing)
+	if k.cleaned[dst] {
+		t.Fatal("unowned remove")
+	}
+	open := &pb.FsRequest{Op: &pb.FsRequest_Open{Open: &pb.FsOpenOp{RelPath: dst, Create: true}}}
+	mv := &pb.FsRequest{Op: &pb.FsRequest_Rename{Rename: &pb.FsRenameOp{NewRelPath: dst}}}
+	for _, req := range []*pb.FsRequest{open, mv, &pb.FsRequest{Op: &pb.FsRequest_CreateExcl{CreateExcl: &pb.FsCreateExclOp{RelPath: dst}}}} {
+		if o := req.GetOpen(); o != nil {
+			o.Exclusive = true
+		}
+		if m := req.GetRename(); m != nil {
+			m.NoReplace = true
+		}
+		k.record(req, &pb.FsResponse{Errno: 17})
+		if k.active[dst] {
+			t.Fatal("claimed existing file")
+		}
+		k.record(req, ok)
+		if !k.active[dst] || k.cleaned[dst] {
+			t.Fatal("missing registration")
+		}
+		k.record(&pb.FsRequest{Op: &pb.FsRequest_Rename{Rename: &pb.FsRenameOp{OldRelPath: dst, NewRelPath: dst}}}, ok)
+		k.record(rm, &pb.FsResponse{ErrorCode: "ERR_IO"})
+		if !k.active[dst] || k.cleaned[dst] {
+			t.Fatal("failed remove")
+		}
+		k.record(rm, missing)
+		if k.active[dst] || !k.cleaned[dst] {
+			t.Fatal("missing cleanup")
+		}
+	}
+	for _, p := range []string{strings.ToUpper(dst), dst + ".tmp", "/" + dst, dst[1:], strings.Replace(dst, "0", "A", 1)} {
+		open.GetOpen().RelPath = p
+		open.GetOpen().Exclusive = false
+		if k.needsProbe(open) {
+			t.Fatal(p)
+		}
+	}
+}
+
+func TestPreexistingKeep(t *testing.T) {
+	dst := "objects/pack/pack-" + strings.Repeat("b", 40) + ".keep"
+	for _, rename := range []bool{false, true} {
+		t.Run(fmt.Sprint(rename), func(t *testing.T) {
+			s, w, _, _ := setup(t, func(ctx context.Context, op *Operation) error {
+				r, _, err := op.bind(ctx, policy{"repo"}, 1)
+				if err != nil {
+					return err
+				}
+				defer r.Close()
+				r.attached.Store(true)
+				req := &pb.FsRequest{Op: &pb.FsRequest_Open{Open: &pb.FsOpenOp{Create: true, RelPath: dst, Flags: pb.OpenFlags_OPEN_WRONLY}}}
+				if rename {
+					req = &pb.FsRequest{Op: &pb.FsRequest_Rename{Rename: &pb.FsRenameOp{OldRelPath: "tmp", NewRelPath: dst}}}
+				}
+				res, err := r.Call(ctx, req)
+				if err != nil || res.Errno != 0 {
+					return ErrProtocol
+				}
+				if !rename {
+					if _, err = r.Call(ctx, &pb.FsRequest{Op: &pb.FsRequest_Close{Close: &pb.FsCloseOp{HandleId: res.HandleId}}}); err != nil {
+						return err
+					}
+				}
+				if _, err = r.call(ctx, &pb.FsRequest{Op: &pb.FsRequest_PublishRefs{PublishRefs: &pb.FsPublishRefsOp{Source: "proc_receive"}}}); err != nil {
+					return err
+				}
+				if _, err = r.Call(ctx, &pb.FsRequest{Op: &pb.FsRequest_Remove{Remove: &pb.FsRemoveOp{RelPath: dst}}}); err != ErrProtocol {
+					t.Error("absorbed foreign marker")
+				}
+				if _, err = io.ReadAll(op); err != nil {
+					return err
+				}
+				if err = op.Respond(200, nil); err != nil {
+					return err
+				}
+				return op.WriteBody(nil, true)
+			})
+			w.body("abcd", true)
+			done := run(s, w)
+			w.bindReply(t, 1)
+			for i := uint64(1); ; i++ {
+				q := w.next(t).GetFsRequest()
+				if q.GetMutSeq() != i {
+					t.Fatal(q)
+				}
+				res := &pb.FsResponse{ReqSeq: q.ReqSeq, MutSeq: i}
+				switch {
+				case i <= 2:
+					if rename {
+						if q.GetRename().GetNewRelPath() != dst || q.GetRename().NoReplace != (i == 1) {
+							t.Fatal(q)
+						}
+					} else {
+						if q.GetOpen().GetRelPath() != dst || q.GetOpen().Create != (i == 1) || q.GetOpen().Exclusive != (i == 1) {
+							t.Fatal(q)
+						}
+						if i == 2 {
+							res.HandleId = 5
+						}
+					}
+					if i == 1 {
+						res.Errno = 17
+						res.ErrorCode = "ERR_ALREADY_EXISTS"
+					}
+				case !rename && i == 3:
+					if q.GetClose().GetHandleId() != 5 {
+						t.Fatal(q)
+					}
+				default:
+					if q.GetPublishRefs() == nil {
+						t.Fatal(q)
+					}
+				}
+				w.reply(res)
+				if q.GetPublishRefs() != nil {
+					break
+				}
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
