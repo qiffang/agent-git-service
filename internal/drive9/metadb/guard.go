@@ -89,13 +89,17 @@ func keys(e ast.ExprNode) ([]string, bool) {
 
 func updateOffset(q string) int {
 	switch q {
+	case resolveMerge:
+		return 11
+	case stageMerge:
+		return 5
 	case updatePolicyJob:
 		return 4
 	case replaceProtection:
 		return 7
 	case setDue, advance, retryRepo:
 		return 2
-	case advanceSession, moveMarker, incrementSequence, finishRepo:
+	case advancePullNumber, advanceSession, moveMarker, incrementSequence, finishRepo:
 		return 1
 	}
 	return 0
@@ -113,7 +117,7 @@ func audit(q string) error {
 	var ok bool
 	switch n := node.(type) {
 	case *ast.SelectStmt:
-		if !singleTable(n.From) || n.With != nil || n.Having != nil || n.GroupBy != nil || (n.OrderBy != nil || n.Limit != nil) && q != statusQuery && q != runQuery && q != listRepos && q != firstDue && q != dueJobs || n.SelectIntoOpt != nil || len(n.WindowSpecs) != 0 || n.Fields == nil {
+		if !singleTable(n.From) || n.With != nil || n.Having != nil || n.GroupBy != nil || (n.OrderBy != nil || n.Limit != nil) && q != statusQuery && q != runQuery && q != listRepos && q != firstDue && q != dueJobs && q != pullList && q != pullByState && q != pullByPair || n.SelectIntoOpt != nil || len(n.WindowSpecs) != 0 || n.Fields == nil {
 			return errScope
 		}
 		for _, f := range n.Fields.Fields {
@@ -123,8 +127,8 @@ func audit(q string) error {
 			}
 		}
 		where := n.Where
-		if q == listRepos || q == dueJobs {
-			// Only these two fixed templates may end in a range.
+		if q == listRepos || q == dueJobs || q == pullList || q == pullByState {
+			// Only these fixed templates may end in a range.
 			and, valid := where.(*ast.BinaryOperationExpr)
 			if !valid || and.Op != opcode.LogicAnd {
 				return errScope
@@ -256,7 +260,7 @@ func (c *connection) PrepareContext(ctx context.Context, q string) (driver.Stmt,
 		return nil, errScope
 	}
 	switch q {
-	case dueJobs, lockPolicyJob, updatePolicyJob, firstDue, ensureWake, lockChange, putPending, advanceSession, lockProtection, putProtection, replaceProtection, deleteProtection, lockDue, setDue, listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, finishRepo, retryRepo, ownerSpace, lockOwner, insertOwner, insertSubject, incrementSequence, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt, isolation, gate, lockGate, advance, change, record, claim, pinned, mapping:
+	case lockPullNumber, advancePullNumber, insertPull, pullByNumber, pullByPair, pullList, pullByState, stageMerge, resolveMerge, dueJobs, lockPolicyJob, updatePolicyJob, firstDue, ensureWake, lockChange, putPending, advanceSession, lockProtection, putProtection, replaceProtection, deleteProtection, lockDue, setDue, listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, finishRepo, retryRepo, ownerSpace, lockOwner, insertOwner, insertSubject, incrementSequence, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt, isolation, gate, lockGate, advance, change, record, claim, pinned, mapping:
 	default:
 		return nil, errScope
 	}
@@ -286,11 +290,17 @@ func (s *statement) Query([]driver.Value) (driver.Rows, error) { return nil, err
 
 func (s *statement) valid(ctx context.Context, args []driver.NamedValue, write bool) bool {
 	k, ok := ctx.Value(scopeKey{}).(scope)
-	if !ok || s.tx.conn.active != s.tx || s.tx.k != k || len(args) != s.NumInput() || write != (updateOffset(s.q) > 0 || s.q == ensureWake || s.q == putPending || s.q == putProtection || s.q == deleteProtection || s.q == insertBusinessRepo || s.q == insertUser || s.q == insertRepo || s.q == insertOwner || s.q == insertSubject || s.q == seedMarker || s.q == seedSequence || s.q == seedWake || s.q == seedGate || s.q == record || s.q == claim) {
+	if !ok || s.tx.conn.active != s.tx || s.tx.k != k || len(args) != s.NumInput() || write != (updateOffset(s.q) > 0 || s.q == insertPull || s.q == ensureWake || s.q == putPending || s.q == putProtection || s.q == deleteProtection || s.q == insertBusinessRepo || s.q == insertUser || s.q == insertRepo || s.q == insertOwner || s.q == insertSubject || s.q == seedMarker || s.q == seedSequence || s.q == seedWake || s.q == seedGate || s.q == record || s.q == claim) {
 		return false
 	}
 	if s.q == isolation {
 		return true
+	}
+	if s.q == pullList || s.q == pullByState {
+		size, ok := args[len(args)-1].Value.(int64)
+		if !ok || size < 1 || size > 100 {
+			return false
+		}
 	}
 	if s.q == listRepos {
 		size, ok := args[5].Value.(int64)

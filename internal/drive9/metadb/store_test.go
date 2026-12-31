@@ -392,6 +392,15 @@ func TestGuard(t *testing.T) {
 			offset int
 			args   []any
 		}{
+			{lockPullNumber, true, 0, []any{"t", "ws", 1}},
+			{advancePullNumber, false, 1, []any{2, "t", "ws", 1, 1}},
+			{insertPull, false, 0, []any{"t", "ws", 1, 1, "open", pairHash("a", "b"), false, "title", "", "a", "b", "x", "y", "", 1, "", "", "", "", 1, 1, 0}},
+			{pullByNumber, true, 0, []any{"t", "ws", 1, 1}},
+			{pullByState, true, 0, []any{"t", "ws", 1, "open", 9, 30}},
+			{pullList, true, 0, []any{"t", "ws", 1, 9, 30}},
+			{pullByPair, true, 0, []any{"t", "ws", 1, "open", pairHash("a", "b")}},
+			{stageMerge, false, 5, []any{"op", "m", "h", "b", 1, "t", "ws", 1, 1, "open", ""}},
+			{resolveMerge, false, 11, []any{"open", false, "h", "b", "", "", "", "", "", 1, 0, "t", "ws", 1, 1, "open", "op", "m", "h", "b"}},
 			{listRepos, true, 0, []any{"t", "ws", 9, false, "demo", 30}}, {scopedRepo, true, 0, []any{"t", "ws", 9, "demo"}},
 			{userQuery, true, 0, []any{"t", "ws", 1}},
 			{repoQuery, true, 0, []any{"t", "ws", 1}},
@@ -467,13 +476,13 @@ func TestOpenSettings(t *testing.T) {
 }
 
 func TestAuditShape(t *testing.T) {
-	for _, q := range []string{dueJobs, lockPolicyJob, updatePolicyJob, firstDue, ensureWake, lockChange, putPending, advanceSession, lockProtection, putProtection, replaceProtection, deleteProtection, lockDue, setDue, listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, retryRepo, finishRepo, ownerSpace, lockOwner, insertSubject, insertOwner, incrementSequence, gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
+	for _, q := range []string{lockPullNumber, advancePullNumber, insertPull, pullByNumber, pullByPair, pullList, pullByState, stageMerge, resolveMerge, dueJobs, lockPolicyJob, updatePolicyJob, firstDue, ensureWake, lockChange, putPending, advanceSession, lockProtection, putProtection, replaceProtection, deleteProtection, lockDue, setDue, listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, retryRepo, finishRepo, ownerSpace, lockOwner, insertSubject, insertOwner, incrementSequence, gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
 		if audit(q) != nil {
 			t.Error(q)
 		}
 	}
 	for _, q := range []string{
-		dueJobs + " OFFSET ?", firstDue + " OFFSET ?", ensureWake + " ON DUPLICATE KEY UPDATE bucket=?", deleteProtection + " OR TRUE", deleteProtection + " LIMIT 1", listRepos + " OFFSET ?", strings.Replace(listRepos, "name>?", "name>=?", 1), strings.Replace(gate, "auth_epoch", "?", 1),
+		pullList + " OFFSET ?", pullByState + " OFFSET ?", pullByPair + " OFFSET ?", dueJobs + " OFFSET ?", firstDue + " OFFSET ?", ensureWake + " ON DUPLICATE KEY UPDATE bucket=?", deleteProtection + " OR TRUE", deleteProtection + " LIMIT 1", listRepos + " OFFSET ?", strings.Replace(listRepos, "name>?", "name>=?", 1), strings.Replace(gate, "auth_epoch", "?", 1),
 		strings.Replace(gate, "auth_epoch", "(SELECT user_id FROM ags_subjects)", 1),
 		strings.Replace(gate, "perm_gates", "(SELECT * FROM perm_gates) AS x", 1),
 		strings.Replace(gate, "perm_gates", "perm_gates JOIN ags_sessions ON 1=1", 1),

@@ -51,6 +51,15 @@ func TestRefPreparation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
+	t.Run("pull snapshot", func(t *testing.T) {
+		p := pull{Head: pullRef{"topic", first.String()}, Base: pullRef{"missing", first.String()}}
+		if err := p.refresh(t.Context(), session, true); err != nil || p.Head.SHA != tip.String() || p.Base.SHA != first.String() {
+			t.Fatal(p, err)
+		}
+		if err := p.refresh(t.Context(), session, false); !errors.Is(err, plumbing.ErrReferenceNotFound) {
+			t.Fatal(err)
+		}
+	})
 	patch := func(h plumbing.Hash) string { return "{\"sha\":\"" + h.String() + "\"}" }
 	post := func(branch string) string { return "{\"ref\":\"refs/heads/" + branch + "\"," + patch(next)[1:] }
 	for _, tc := range []struct {

@@ -228,6 +228,12 @@ func checkPlan(t *testing.T, ctx context.Context, db *sql.DB, mode, q string, wa
 		t.Fatal(err)
 	}
 	t.Log(q, plan, actual)
+	if q == pullList || q == pullByState || q == pullByPair {
+		if !validPullPlan(q, args, plan, actual, wantRows) {
+			t.Fatalf("unexpected pull plan: %+v %+v", plan, actual)
+		}
+		return
+	}
 	if q == dueWakeSameTenant || q == dueWakeSameDue || q == dueWakeAfterDue || q == dueJobs {
 		if !validQueuePlan(q, args, plan, actual, wantRows) {
 			t.Fatalf("unexpected queue scan: %+v %+v", plan, actual)
@@ -1204,4 +1210,167 @@ func TestQueuePlanShape(t *testing.T) {
 	if validQueuePlan(dueJobs, args, plan, actual, 4) {
 		t.Fatal("overscan")
 	}
+}
+
+func TestTiDBPulls(t *testing.T) {
+	dsn := os.Getenv("DRIVE9_AGS_ISOLATED_TEST_DSN")
+	if dsn == "" {
+		t.Skip("isolated TiDB fixture required")
+	}
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	k := scope{"fixture-" + uuid.NewString(), "ws"}
+	if _, err = db.ExecContext(ctx, insertBusinessRepo, k.tenant, k.fs, 1, 1, "demo", "owner-gs1/demo", "main", false, false); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	p := pull{State: "open", Title: "test", Body: strings.Repeat("x", 65536), Head: pullRef{"topic", strings.Repeat("1", 40)}, Base: pullRef{"main", strings.Repeat("2", 40)}}
+	var created, duplicate atomic.Int32
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			err := store.run(ctx, k, func(c context.Context, tx *sql.Tx) error {
+				got, e := (policyRead{tx, k, 1}).createPull(c, p, 1, 1)
+				if e == nil && got.Number != 1 {
+					t.Error(got.Number)
+				}
+				return e
+			})
+			switch err {
+			case nil:
+				created.Add(1)
+			case errDuplicatePull:
+				duplicate.Add(1)
+			default:
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if created.Load() != 1 || duplicate.Load() != 1 {
+		t.Fatal(created.Load(), duplicate.Load())
+	}
+	run := func(fn func(context.Context, policyRead) error) {
+		t.Helper()
+		if err := store.run(ctx, k, func(c context.Context, tx *sql.Tx) error { return fn(c, policyRead{tx, k, 1}) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.Number = 1
+	run(func(c context.Context, q policyRead) error {
+		got, e := readPull(q.row(c, pullByNumber, 1, 1))
+		if e != nil || got != p {
+			t.Fatal("snapshot", e)
+		}
+		p.pending, p.merge, p.head, p.base = "merge1", strings.Repeat("3", 40), p.Head.SHA, p.Base.SHA
+		return q.stage(c, p, 2)
+	})
+	run(func(c context.Context, q policyRead) error {
+		if _, e := q.pulls(c, pullPage{"open", 2, 1}); !errors.Is(e, errState) {
+			t.Fatal("pending exposed", e)
+		}
+		_, e := q.resolve(c, p, false, 3)
+		return e
+	})
+	run(func(c context.Context, q policyRead) error {
+		p.pending = "merge2"
+		if err := q.stage(c, p, 4); err != nil {
+			return err
+		}
+		stale := p
+		stale.pending = "merge1"
+		if _, e := q.resolve(c, stale, true, 5); e == nil {
+			t.Fatal("stale resolution")
+		}
+		_, e := q.resolve(c, p, true, 5)
+		return e
+	})
+	run(func(c context.Context, q policyRead) error {
+		list, e := q.pulls(c, pullPage{"closed", 2, 1})
+		if e != nil || len(list) != 1 || !list[0].Merged || list[0].MergeSHA != p.merge {
+			t.Fatal("closed", e)
+		}
+		next, e := q.createPull(c, p, 1, 6)
+		if e != nil || next.Number != 2 {
+			t.Fatal("reopen", e)
+		}
+		return nil
+	})
+	checkAccessPlan(t, ctx, db, lockPullNumber, k.tenant, k.fs, 1)
+	checkAccessPlan(t, ctx, db, pullByNumber, k.tenant, k.fs, 1, 1)
+	var args []any
+	for n := 3; n <= 514; n++ {
+		head := fmt.Sprintf("feature-%d", n)
+		args = append(args, k.tenant, k.fs, 1, n, "open", pairHash(head, "main"), false, "title", "", head, "main", p.Head.SHA, p.Base.SHA, "", 1, "", "", "", "", 1, 1, 0)
+	}
+	prefix, values, _ := strings.Cut(insertPull, " VALUES ")
+	if _, err = db.ExecContext(ctx, prefix+" VALUES "+strings.TrimSuffix(strings.Repeat(values+",", 512), ","), args...); err != nil {
+		t.Fatal(err)
+	}
+	for before, want := range map[int]int{400: 30, 1: 0} {
+		checkPlan(t, ctx, db, "EXPLAIN ANALYZE ", pullList, want, k.tenant, k.fs, 1, before, 30)
+		checkPlan(t, ctx, db, "EXPLAIN ANALYZE ", pullByState, want, k.tenant, k.fs, 1, "open", before, 30)
+	}
+	for head, want := range map[string]int{"topic": 1, "missing": 0} {
+		checkPlan(t, ctx, db, "EXPLAIN ANALYZE ", pullByPair, want, k.tenant, k.fs, 1, "open", pairHash(head, "main"))
+	}
+}
+
+func validPullPlan(q string, args []any, plan []planStep, actual []actualStep, want int) bool {
+	if len(plan) == 0 || len(plan) != len(actual) || actual[0].rows != want {
+		return false
+	}
+	prefix := fmt.Sprintf("%q %q %v", args[0], args[1], args[2])
+	index := "table:repository_pull_requests"
+	count := "count:8"
+	if q != pullList {
+		prefix += fmt.Sprintf(" %q", args[3])
+	}
+	if q == pullByState {
+		index += ", index:by_state_num("
+	}
+	if q == pullByPair {
+		index += ", index:by_state_pair("
+	} else {
+		count = fmt.Sprintf("count:%v", args[len(args)-1])
+	}
+	scan := false
+	for i, s := range plan {
+		info := strings.ReplaceAll(s.info, ", ", ",")
+		switch {
+		case strings.Contains(s.op, "Sort"), strings.Contains(s.op, "TopN"), strings.Contains(s.op, "Selection"):
+			return false
+		case strings.Contains(s.op, "Limit_"):
+			if info != count && info != "offset:0,"+count || actual[i].rows != want {
+				return false
+			}
+		case strings.Contains(s.op, "RangeScan_"):
+			if scan || !strings.Contains(s.object, index) || strings.Count(info, prefix) != 2 || !strings.Contains(info, "keep order:true") || strings.Contains(info, ",desc") != (q != pullByPair) {
+				return false
+			}
+			if q != pullByPair && !strings.Contains(info, fmt.Sprintf("%s %v)", prefix, args[len(args)-2])) {
+				return false
+			}
+			if actual[i].rows < want || actual[i].rows > 100 || want == 0 && actual[i].rows != 0 || q == pullByPair && actual[i].rows != want {
+				return false
+			}
+			scan = true
+		case strings.Contains(s.op, "TableRowIDScan_"):
+			if actual[i].rows != want {
+				return false
+			}
+		case strings.Contains(s.op, "Scan"):
+			return false
+		}
+	}
+	return scan
 }

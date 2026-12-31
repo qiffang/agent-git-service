@@ -71,10 +71,26 @@ CREATE TABLE repositories (
  id BIGINT NOT NULL, owner_id BIGINT NOT NULL, name VARBINARY(63) NOT NULL,
  full_name VARBINARY(325) NOT NULL, default_branch VARBINARY(1024) NOT NULL,
  archived BOOLEAN NOT NULL, disabled BOOLEAN NOT NULL,
+ next_pr_number BIGINT NOT NULL DEFAULT 1,
  PRIMARY KEY (tenant_id,fs_id,id),
  UNIQUE KEY by_name (tenant_id,fs_id,owner_id,name),
  KEY by_owner_active_name (tenant_id,fs_id,owner_id,disabled,name),
  UNIQUE KEY by_full_name (tenant_id,fs_id,full_name)
+);
+CREATE TABLE repository_pull_requests (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ repo_id BIGINT NOT NULL, number BIGINT NOT NULL,
+ state VARBINARY(16) NOT NULL, pair_hash BINARY(32) NOT NULL, merged BOOLEAN NOT NULL,
+ title VARBINARY(1024) NOT NULL, body MEDIUMTEXT NOT NULL,
+ head_ref VARBINARY(1024) NOT NULL, base_ref VARBINARY(1024) NOT NULL,
+ head_sha VARBINARY(40) NOT NULL, base_sha VARBINARY(40) NOT NULL,
+ merge_commit_sha VARBINARY(40) NOT NULL, author_id BIGINT NOT NULL,
+ pending_merge_op VARBINARY(255) NOT NULL, pending_merge_sha VARBINARY(40) NOT NULL,
+ pending_head_sha VARBINARY(40) NOT NULL, pending_base_sha VARBINARY(40) NOT NULL,
+ created_ms BIGINT NOT NULL, updated_ms BIGINT NOT NULL, merged_ms BIGINT NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,repo_id,number),
+ KEY by_state_num (tenant_id,fs_id,repo_id,state,number),
+ KEY by_state_pair (tenant_id,fs_id,repo_id,state,pair_hash)
 );
 CREATE TABLE collaborators (
  tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
