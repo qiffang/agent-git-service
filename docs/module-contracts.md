@@ -457,6 +457,11 @@ owning organization. Compare exact branch names and all active rulesets.
 Ruleset patterns match full refs with * and ? confined to a component and
 ** crossing slashes. Unknown rules, invalid JSON or missing required rows
 abort publication. PR bypass applies only to the review requirement.
+Compare team slugs case-insensitively with the original candidate, including
+any surrounding spaces. Trim user candidates. Only required_status_checks
+accepts parameters in this implementation. A pull_request rule without
+parameters denies matching refs. Unexpected parameters fail policy parsing
+for the entire request.
 Status requirements use contexts and checks (context or name), with both
 sources required to pass on a timestamp tie. Until trusted verification
 is available, signature requirements reject all non-delete pushes.

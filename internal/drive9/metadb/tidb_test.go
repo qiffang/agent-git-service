@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -76,7 +77,7 @@ func TestTiDBAdmission(t *testing.T) {
 			{pinned, []any{k.tenant, fs, id, 1, "op", 1, "credential_lineage", sub, expiry, make([]byte, 32)}},
 			{change, []any{k.tenant, fs, "change"}},
 		} {
-			checkPointPlan(t, ctx, setup, p.q, p.args...)
+			checkAccessPlan(t, ctx, setup, p.q, p.args...)
 		}
 	}
 	req := &pb.SessionStart{OpId: "op", SessionId: id, Scope: &pb.WorkspaceScope{TenantId: k.tenant, FsId: k.fs, FsGeneration: 1, DataAuthEpoch: 1}, Principal: &pb.VerifiedPrincipal{SubjectType: "credential_lineage", SubjectId: sub, Space: "space"}, Limits: &pb.SessionLimits{DeadlineUnixMs: expiry}}
@@ -161,9 +162,13 @@ func (testMembership) Authorize(_ context.Context, _ *pb.SessionStart, user int6
 	return nil
 }
 
-func checkPointPlan(t *testing.T, ctx context.Context, db *sql.DB, q string, args ...any) {
+func checkAccessPlan(t *testing.T, ctx context.Context, db *sql.DB, q string, args ...any) {
 	t.Helper()
-	rows, e := db.QueryContext(ctx, "EXPLAIN "+q, args...)
+	checkPlan(t, ctx, db, "EXPLAIN ", q, -1, args...)
+}
+func checkPlan(t *testing.T, ctx context.Context, db *sql.DB, mode, q string, wantRows int, args ...any) {
+	t.Helper()
+	rows, e := db.QueryContext(ctx, mode+q, args...)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -172,33 +177,180 @@ func checkPointPlan(t *testing.T, ctx context.Context, db *sql.DB, q string, arg
 	if e != nil {
 		t.Fatal(e)
 	}
-	ranged := q == rulesQuery || q == membersQuery || q == runQuery || q == statusQuery
-	var point bool
+	if wantRows >= 0 {
+		found := false
+		for _, name := range cols {
+			found = found || strings.EqualFold(name, "actRows")
+		}
+		if !found {
+			t.Fatal("missing actRows in EXPLAIN ANALYZE")
+		}
+	}
+	var plan []planStep
 	for rows.Next() {
 		vals := make([]sql.NullString, len(cols))
-		dest := make([]any, len(vals))
+		dest := make([]any, len(cols))
 		for i := range vals {
 			dest[i] = &vals[i]
 		}
-		if e := rows.Scan(dest...); e != nil {
-			t.Fatal(e)
+		if err := rows.Scan(dest...); err != nil {
+			t.Fatal(err)
 		}
-		op := vals[0].String
-		t.Log(q, op)
-		if ranged && strings.Contains(op, "RangeScan") {
-			point = true
+		step := planStep{op: vals[0].String}
+		for i, name := range cols {
+			if strings.EqualFold(name, "access object") {
+				step.object = vals[i].String
+			}
+			if strings.EqualFold(name, "actRows") && wantRows >= 0 && strings.Contains(step.op, "Scan") && vals[i].String != fmt.Sprint(wantRows) {
+				t.Fatalf("%s actRows=%q, want %d", step.op, vals[i].String, wantRows)
+			}
+			if strings.EqualFold(name, "operator info") {
+				step.info = vals[i].String
+			}
+		}
+		plan = append(plan, step)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	t.Log(q, plan)
+	if !validAccessPlan(q, args, plan) {
+		t.Fatalf("unexpected access plan for %s: %+v", q, plan)
+	}
+}
+
+type planStep struct{ op, info, object string }
+
+// Fixture arguments are plain ASCII identifiers and integers. Require the
+// entire equality prefix on both ends of the sole range, not a residual filter.
+func validAccessPlan(q string, args []any, plan []planStep) bool {
+	ordered := q == statusQuery || q == runQuery
+	ranged := ordered || q == rulesQuery || q == membersQuery
+	var access, limit bool
+	for _, step := range plan {
+		op := step.op
+		if strings.Contains(op, "TopN") || strings.Contains(op, "Sort") {
+			return false
+		}
+		if strings.Contains(op, "Limit_") {
+			if value := strings.ReplaceAll(step.info, " ", ""); ordered && value != "count:1" && value != "offset:0,count:1" {
+				return false
+			}
+			limit = true
+		}
+		if strings.Contains(op, "Point_Get") {
+			if ranged || access {
+				return false
+			}
+			access = true
+		}
+		if !strings.Contains(op, "Scan") {
 			continue
 		}
-		if strings.Contains(op, "Scan") {
-			t.Fatalf("scan requires plan review: %s", op)
+		if !ranged || access || !strings.Contains(op, "RangeScan") {
+			return false
 		}
-		point = point || strings.Contains(op, "Point_Get")
+		table := map[string]string{membersQuery: "team_members", rulesQuery: "rulesets", runQuery: "workflow_runs", statusQuery: "commit_statuses"}[q]
+		if step.object != "table:"+table || !strings.Contains(op, "TableRangeScan") {
+			return false
+		}
+		parts := make([]string, len(args))
+		for i, v := range args {
+			if str, ok := v.(string); ok {
+				parts[i] = fmt.Sprintf("%q", str)
+			} else {
+				parts[i] = fmt.Sprint(v)
+			}
+		}
+		prefix := strings.Join(parts, " ")
+		info := strings.ReplaceAll(step.info, ", ", ",")
+		if !strings.HasPrefix(info, "range:["+prefix+","+prefix+"],keep order:") {
+			return false
+		}
+		if ordered && !strings.Contains(info+",", ",keep order:true,desc,") {
+			return false
+		}
+		access = true
 	}
-	if e := rows.Err(); e != nil {
-		t.Fatal(e)
+	return access && (!ordered || limit)
+}
+
+func TestAccessPlanShape(t *testing.T) {
+	args := []any{"tenant", "ws", 1, "sha", "ci"}
+	scan := planStep{op: "TableRangeScan_3", object: "table:workflow_runs", info: `range:["tenant" "ws" 1 "sha" "ci","tenant" "ws" 1 "sha" "ci"], keep order:true, desc`}
+	limit := planStep{op: "Limit_1", info: "count:1"}
+	if !validAccessPlan(runQuery, args, []planStep{limit, scan}) || !validAccessPlan(userQuery, nil, []planStep{{op: "Point_Get_1"}}) {
+		t.Fatal("expected indexed access")
 	}
-	if !point {
-		t.Fatal("point access unproven", q)
+	for _, bad := range [][]planStep{
+		{scan}, {limit, scan, scan}, {limit, scan, {op: "Sort_1"}}, {limit, scan, {op: "TopN_2"}},
+		{limit, {"TableFullScan_3", scan.info, scan.object}}, {limit, {scan.op, "range:[tenant,tenant], keep order:true, desc", scan.object}},
+		{limit, {scan.op, strings.ReplaceAll(scan.info, "true", "false"), scan.object}}, {limit, {scan.op, strings.ReplaceAll(scan.info, ", desc", ""), scan.object}},
+		{limit, {scan.op, scan.info, "table:commit_statuses"}}, {{op: "Limit_1", info: "count:10"}, scan},
+	} {
+		if validAccessPlan(runQuery, args, bad) {
+			t.Fatal(bad)
+		}
+	}
+}
+
+func TestTiDBLatestStatusPlans(t *testing.T) {
+	dsn := os.Getenv("DRIVE9_AGS_ISOLATED_TEST_DSN")
+	if dsn == "" {
+		t.Skip("isolated TiDB fixture required")
+	}
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	k := scope{"plans-" + uuid.NewString(), "ws"}
+	sha := strings.Repeat("a", 40)
+	// A unique fixture with same-timestamp history and unrelated SHAs and names.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := 1; i <= 512; i++ {
+		hash, name := sha, "ci"
+		switch i % 4 {
+		case 1:
+			hash = strings.Repeat("b", 40)
+		case 2:
+			name = "other"
+		}
+		state := "failure"
+		if i == 512 {
+			state = "success"
+		}
+		args := []any{k.tenant, k.fs, 1, hash, name, "2026-01-01 00:00:00.123456", i, state}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO commit_statuses (tenant_id,fs_id,repo_id,commit_sha,context,updated_at,id,state) VALUES (?,?,?,?,?,?,?,?)", args...); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO workflow_runs (tenant_id,fs_id,repo_id,head_sha,name,updated_at,id,status,conclusion) VALUES (?,?,?,?,?,?,?,'completed',?)", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{statusQuery, runQuery} {
+		for name, n := range map[string]int{"ci": 1, "absent": 0} {
+			args := []any{k.tenant, k.fs, 1, sha, name}
+			checkPlan(t, ctx, db, "EXPLAIN ANALYZE ", q, n, args...)
+			var stamp, status, result string
+			dest := []any{&stamp, &result}
+			if q == runQuery {
+				dest = []any{&stamp, &status, &result}
+			}
+			err = db.QueryRowContext(ctx, q, args...).Scan(dest...)
+			if n == 0 && !errors.Is(err, sql.ErrNoRows) || n == 1 && (err != nil || result != "success") {
+				t.Fatal(q, name, result, err)
+			}
+		}
 	}
 }
 
