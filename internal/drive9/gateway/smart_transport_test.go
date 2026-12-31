@@ -9,7 +9,7 @@ import (
 )
 
 func TestSmartEndpoints(t *testing.T) {
-	for _, tc := range []string{"discovery", "upload", "push", "missing intent", "extra intent", "invalid protocol", "scope", "read only", "other route"} {
+	for _, tc := range []string{"discovery", "upload", "push", "missing intent", "extra intent", "invalid protocol", "scope", "read only"} {
 		t.Run(tc, func(t *testing.T) {
 			_, w, a, start := setup(t, func(context.Context, *Operation) error { panic("unused") })
 			start.HttpRequest = &pb.HttpRequestMeta{Method: "GET", Path: "/space/demo.git/info/refs", RawQuery: "service=git-receive-pack"}
@@ -31,8 +31,7 @@ func TestSmartEndpoints(t *testing.T) {
 				start.Principal.ScopedRepoName = "other"
 			case "read only":
 				start.Principal.WorkspaceReadOnly = true
-			case "other route":
-				start.HttpRequest.Path = "/api"
+
 			}
 			var dispatched bool
 			var ep *Endpoints
@@ -101,5 +100,34 @@ func TestSmartEndpointsConfiguration(t *testing.T) {
 				t.Fatal(ep, err)
 			}
 		})
+	}
+}
+
+func TestRESTRejectedBeforeAdmission(t *testing.T) {
+	const base = "/api/v3/repos/owner/repo"
+	for _, tc := range []struct {
+		method, path string
+		status       int32
+	}{
+		{"GET", "/api", 404},
+		{"GET", "/api/v3/missing/", 404},
+		{"GET", base + "\x00", 404},
+		{"POST", base + "/branches/../bad", 404},
+		{"DELETE", base + "/pulls/01/merge", 404},
+		{"GET", base + "/pulls/1/merge", 501},
+		{"POST", base + "/issues", 501},
+		{"GET", base + "/issues/1", 501},
+		{"GET", base + "/git/refs/tags/main", 501},
+		{"POST", "/api/v3/user/repos", 501},
+	} {
+		s, w, a, start := setup(t, func(context.Context, *Operation) error { panic("unexpected dispatch") })
+		s.authority = smartAuthority{a}
+		start.HttpRequest = &pb.HttpRequestMeta{Method: tc.method, Path: tc.path}
+		if err := s.Handle(w); err != nil {
+			t.Fatal(err)
+		}
+		if got := (<-w.out).GetRejected().GetHttpStatus(); got != tc.status || a.admitted.Load() != 0 {
+			t.Error(tc, got, a.admitted.Load())
+		}
 	}
 }

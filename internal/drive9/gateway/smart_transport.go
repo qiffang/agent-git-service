@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"strings"
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 )
@@ -12,7 +13,21 @@ type smartAuthority struct{ Authority }
 
 func (a smartAuthority) Admit(ctx context.Context, st *pb.SessionStart) (uint64, error) {
 	r, err := ParseSmart(st)
-	if err != nil || (r.Receive && !r.Discovery) != (st.PushIntent != nil) {
+	if err != nil {
+		h := st.GetHttpRequest()
+		// Keep Smart HTTP authorization failures distinct from REST misses.
+		_, tail, _ := strings.Cut(strings.TrimPrefix(h.GetPath(), "/"), "/")
+		name, endpoint, _ := strings.Cut(tail, "/")
+		if strings.HasSuffix(name, ".git") && (endpoint == "info/refs" || endpoint == "git-upload-pack" || endpoint == "git-receive-pack") {
+			return 0, ErrDenied
+		}
+		if _, err := ParseREST(h.GetMethod(), h.GetPath()); err != nil {
+			return 0, err
+		}
+		// No REST handlers are registered yet.
+		return 0, ErrNotImplemented
+	}
+	if (r.Receive && !r.Discovery) != (st.PushIntent != nil) {
 		return 0, ErrDenied
 	}
 	if r.Discovery {

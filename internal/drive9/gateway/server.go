@@ -75,7 +75,7 @@ func (s *Server) CoordinateAuthEpoch(ctx context.Context, b *pb.CoordinateAuthEp
 func valid(start *pb.SessionStart) bool {
 	k := start.GetScope()
 	p := start.GetPrincipal()
-	if start.GetProtocolVersion() != 1 || k == nil || p == nil || !clean(k.FsId) || !clean(k.TenantId) || k.FsGeneration < 1 || k.DataAuthEpoch == 0 || !parentID(start.OpId) || !clean(p.SubjectId) || !clean(p.SubjectType) || !clean(p.Space) || !validLimits(start.HttpRequest, start.Limits) || !clean(start.HttpRequest.Method) || !strings.HasPrefix(start.HttpRequest.Path, "/") || !clean(start.HttpRequest.Path) {
+	if start.GetProtocolVersion() != 1 || k == nil || p == nil || !clean(k.FsId) || !clean(k.TenantId) || k.FsGeneration < 1 || k.DataAuthEpoch == 0 || !parentID(start.OpId) || !clean(p.SubjectId) || !clean(p.SubjectType) || !clean(p.Space) || !validLimits(start.HttpRequest, start.Limits) || !clean(start.HttpRequest.Method) {
 		return false
 	}
 	_, e := hex.DecodeString(start.SessionId)
@@ -117,6 +117,9 @@ func (s *Server) Handle(w pb.AGSGateway_HandleServer) error {
 	if _, err := ForegroundSubject(start); err != nil {
 		return reject(403)
 	}
+	if !strings.HasPrefix(start.HttpRequest.Path, "/") || !clean(start.HttpRequest.Path) {
+		return reject(404)
+	}
 	deadline := time.UnixMilli(start.Limits.DeadlineUnixMs)
 	if !deadline.After(time.Now()) {
 		return reject(408)
@@ -130,6 +133,12 @@ func (s *Server) Handle(w pb.AGSGateway_HandleServer) error {
 	rejectAuthority := func(err error) error {
 		if ctx.Err() != nil {
 			return status.FromContextError(ctx.Err()).Err()
+		}
+		if errors.Is(err, ErrNotFound) {
+			return reject(404)
+		}
+		if errors.Is(err, ErrNotImplemented) {
+			return reject(501)
 		}
 		if errors.Is(err, ErrDenied) {
 			return reject(403)

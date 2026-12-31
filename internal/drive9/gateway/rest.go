@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 
@@ -13,6 +14,11 @@ type RESTRequest struct {
 	Route, Owner, Repo, Branch string
 	Number                     int64
 }
+
+var (
+	ErrNotFound       = errors.New("resource not found")
+	ErrNotImplemented = errors.New("unsupported route")
+)
 
 const repoPath = "/api/v3/repos/{owner}/{repo}"
 
@@ -44,15 +50,15 @@ func RESTRoutes() []string { return append([]string(nil), restRoutes[:]...) }
 // ParseREST accepts the path after Drive9 has removed the space prefix.
 // Never clean, unescape or resolve an ambiguous segment a second time.
 func ParseREST(method, path string) (RESTRequest, error) {
-	if !strings.HasPrefix(path, "/api/v3/") || strings.ContainsAny(path, "%\\?#\x00\r\n") {
-		return RESTRequest{}, ErrDenied
+	if !strings.HasPrefix(path, "/api/v3/") || strings.HasSuffix(path, "/") || strings.ContainsAny(path, "%\\?#\x00\r\n") {
+		return RESTRequest{}, ErrNotFound
 	}
 	var r RESTRequest
 	if tail, ok := strings.CutPrefix(path, "/api/v3/repos/"); ok {
 		owner, rest, found := strings.Cut(tail, "/")
 		repo, suffix, more := strings.Cut(rest, "/")
 		if !found || !validPart(owner) || !canonicalBase(repo) || more && suffix == "" {
-			return RESTRequest{}, ErrDenied
+			return RESTRequest{}, ErrNotFound
 		}
 		r.Owner, r.Repo = owner, repo
 		path = repoPath
@@ -62,9 +68,7 @@ func ParseREST(method, path string) (RESTRequest, error) {
 	}
 	for _, route := range restRoutes {
 		verb, pattern, _ := strings.Cut(route, " ")
-		if method != verb {
-			continue
-		}
+
 		if prefix, suffix, ok := strings.Cut(pattern, "*"); ok {
 			tail, ok := strings.CutPrefix(path, prefix)
 			if !ok {
@@ -75,7 +79,7 @@ func ParseREST(method, path string) (RESTRequest, error) {
 				continue
 			}
 			if branch == "" || plumbing.NewBranchReferenceName(branch).Validate() != nil {
-				return RESTRequest{}, ErrDenied
+				return RESTRequest{}, ErrNotFound
 			}
 			r.Branch = branch
 		} else if prefix, suffix, ok := strings.Cut(pattern, "{number}"); ok {
@@ -84,19 +88,22 @@ func ParseREST(method, path string) (RESTRequest, error) {
 				continue
 			}
 			raw, ok := strings.CutSuffix(tail, suffix)
-			if !ok {
+			if !ok || strings.Contains(raw, "/") {
 				continue
 			}
 			n, err := strconv.ParseInt(raw, 10, 64)
 			if err != nil || n <= 0 || strconv.FormatInt(n, 10) != raw {
-				return RESTRequest{}, ErrDenied
+				return RESTRequest{}, ErrNotFound
 			}
 			r.Number = n
 		} else if pattern != path {
 			continue
 		}
+		if method != verb {
+			continue
+		}
 		r.Route = route
 		return r, nil
 	}
-	return RESTRequest{}, ErrDenied
+	return RESTRequest{}, ErrNotImplemented
 }
