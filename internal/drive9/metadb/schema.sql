@@ -90,7 +90,7 @@ CREATE TABLE repository_pull_requests (
  created_ms BIGINT NOT NULL, updated_ms BIGINT NOT NULL, merged_ms BIGINT NOT NULL,
  PRIMARY KEY (tenant_id,fs_id,repo_id,number),
  KEY by_state_num (tenant_id,fs_id,repo_id,state,number),
- KEY by_state_pair (tenant_id,fs_id,repo_id,state,pair_hash)
+ KEY by_state_pair (tenant_id,fs_id,repo_id,state,pair_hash,number)
 );
 CREATE TABLE collaborators (
  tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,

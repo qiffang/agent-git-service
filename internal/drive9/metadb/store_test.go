@@ -482,7 +482,7 @@ func TestAuditShape(t *testing.T) {
 		}
 	}
 	for _, q := range []string{
-		pullList + " OFFSET ?", pullByState + " OFFSET ?", pullByPair + " OFFSET ?", dueJobs + " OFFSET ?", firstDue + " OFFSET ?", ensureWake + " ON DUPLICATE KEY UPDATE bucket=?", deleteProtection + " OR TRUE", deleteProtection + " LIMIT 1", listRepos + " OFFSET ?", strings.Replace(listRepos, "name>?", "name>=?", 1), strings.Replace(gate, "auth_epoch", "?", 1),
+		pullList + " OFFSET ?", pullByState + " OFFSET ?", pullByPair + " OFFSET ?", strings.Replace(pullByPair, pairHint, " USE INDEX (by_state_num)", 1), dueJobs + " OFFSET ?", firstDue + " OFFSET ?", ensureWake + " ON DUPLICATE KEY UPDATE bucket=?", deleteProtection + " OR TRUE", deleteProtection + " LIMIT 1", listRepos + " OFFSET ?", strings.Replace(listRepos, "name>?", "name>=?", 1), strings.Replace(gate, "auth_epoch", "?", 1),
 		strings.Replace(gate, "auth_epoch", "(SELECT user_id FROM ags_subjects)", 1),
 		strings.Replace(gate, "perm_gates", "(SELECT * FROM perm_gates) AS x", 1),
 		strings.Replace(gate, "perm_gates", "perm_gates JOIN ags_sessions ON 1=1", 1),

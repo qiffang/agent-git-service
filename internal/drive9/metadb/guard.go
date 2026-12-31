@@ -109,7 +109,12 @@ func audit(q string) error {
 	if q == isolation {
 		return nil
 	}
-	node, err := parser.New().ParseOneStmt(q, "", "")
+	shape := q
+	// Only the exact pair lookup may specify its ordered index.
+	if q == pullByPair {
+		shape = strings.Replace(q, pairHint, "", 1)
+	}
+	node, err := parser.New().ParseOneStmt(shape, "", "")
 	if err != nil {
 		return errScope
 	}
