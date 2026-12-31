@@ -586,3 +586,77 @@ func TestTiDBOwner(t *testing.T) {
 		}
 	}
 }
+
+// Both tenants deliberately reuse the FS, principal, repository, session and
+// operation identifiers. Only the tenant component of the scope differs.
+func TestTiDBTenantEpochIsolation(t *testing.T) {
+	dsn := os.Getenv("DRIVE9_AGS_ISOLATED_TEST_DSN")
+	if dsn == "" {
+		t.Skip("isolated TiDB fixture required")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	openReplica := func() *Authority {
+		s, err := Open(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		a, err := s.SmartAuthority()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	writer, coordinator := openReplica(), openReplica()
+	reserve := func() *discovery {
+		init := initRequest(false)
+		init.TenantId = "fixture-" + uuid.NewString()
+		if _, err := coordinator.Initialize(ctx, init); err != nil {
+			t.Fatal(err)
+		}
+		st := ownerStart()
+		st.Scope.TenantId = init.TenantId
+		epoch, err := writer.Admit(ctx, st)
+		if err != nil || epoch != 1 {
+			t.Fatal(epoch, err)
+		}
+		d := &discovery{a: writer}
+		bind, err := d.ResolveRepository(ctx, st, epoch, pb.RepoSlot_REPO_SLOT_PRIMARY)
+		if err != nil || !bind.GetCreateIfMissing() || bind.GetRepoId() != "1" {
+			t.Fatal(bind, err)
+		}
+		return d
+	}
+	a, b := reserve(), reserve()
+	if err := coordinator.Check(ctx, a.start, 1); err != nil {
+		t.Fatal(err)
+	}
+	change := &pb.CoordinateAuthEpochRequest{TenantId: a.k.tenant, FsId: a.k.fs, FsGeneration: a.start.Scope.FsGeneration, ChangeId: "revoke", BumpMetaEpoch: true}
+	for range 2 {
+		out, err := coordinator.Bump(ctx, change)
+		if err != nil || out.GetMetaAuthEpoch() != 2 {
+			t.Fatal(out, err)
+		}
+	}
+	if err := writer.Check(ctx, a.start, 1); !errors.Is(err, gateway.ErrDenied) {
+		t.Fatal("old reader", err)
+	}
+	if err := a.transition(ctx, true); !errors.Is(err, gateway.ErrDenied) {
+		t.Fatal("old writer", err)
+	}
+	if err := b.transition(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.Check(ctx, b.start, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []*discovery{a, b} {
+		if err := writer.run(ctx, d.k, d.lookup); err != nil {
+			t.Fatal(err)
+		}
+		if d.current.ready != (d == b) {
+			t.Fatal("unexpected repository state", d.current.ready)
+		}
+	}
+}
