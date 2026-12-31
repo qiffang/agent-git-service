@@ -33,3 +33,16 @@ func TestRefInput(t *testing.T) {
 		}
 	}
 }
+
+func TestRefInputNonObject(t *testing.T) {
+	for _, method := range []string{"POST", "PATCH"} {
+		for _, body := range []string{"", "  ", "[]", "null", "\"x\"", " 1", "true"} {
+			if _, code := refInput(method, "main", []byte(body)); code != 400 {
+				t.Fatal(method, body, code)
+			}
+		}
+		if _, code := refInput(method, "main", []byte("  {}")); code != 422 {
+			t.Fatal(method, code)
+		}
+	}
+}

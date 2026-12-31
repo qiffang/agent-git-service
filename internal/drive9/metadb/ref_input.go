@@ -1,6 +1,7 @@
 package metadb
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -15,7 +16,7 @@ type refEdit struct {
 }
 
 func refInput(method, branch string, body []byte) (refEdit, int) {
-	if !json.Valid(body) {
+	if !json.Valid(body) || bytes.TrimSpace(body)[0] != '{' {
 		return refEdit{}, 400
 	}
 	var sha string
