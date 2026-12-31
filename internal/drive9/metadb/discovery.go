@@ -129,7 +129,7 @@ func (r *reservation) load(ctx context.Context, tx *sql.Tx, k scope, route gatew
 		return e
 	}
 	op, e := gateway.CreationID(strings.TrimPrefix(r.op, "create:"))
-	if !validInitialBranch(r.branch) || gen != generation || r.id < 1 || e != nil || op != r.op {
+	if !gateway.ValidShortBranch(r.branch) || gen != generation || r.id < 1 || e != nil || op != r.op {
 		return errState
 	}
 	return nil

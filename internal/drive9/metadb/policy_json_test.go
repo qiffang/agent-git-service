@@ -78,11 +78,16 @@ func TestLatestPassed(t *testing.T) {
 
 func TestTeamWhitespace(t *testing.T) {
 	who := actor{teams: []string{"dev"}}
+	for _, bad := range []string{"", "  ", "\t"} {
+		if _, _, err := (actors{Teams: []string{"dev", bad}}).match(who); err != errState {
+			t.Error("blank team", err)
+		}
+	}
 	for _, tc := range []struct {
 		team          string
 		active, match bool
-	}{{" DEV ", true, true}, {"  ", false, false}, {" other ", true, false}} {
-		active, match, err := (actors{Teams: []string{"", tc.team}}).match(who)
+	}{{" DEV ", true, true}, {" other ", true, false}} {
+		active, match, err := (actors{Teams: []string{tc.team}}).match(who)
 		if err != nil || active != tc.active || match != tc.match {
 			t.Fatal(tc, active, match, err)
 		}

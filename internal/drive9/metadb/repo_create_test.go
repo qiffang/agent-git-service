@@ -153,12 +153,12 @@ func TestRESTCreate(t *testing.T) {
 func TestInitialBranch(t *testing.T) {
 	max := 1024 - len("refs/heads/")
 	for _, b := range []string{"main", "refs", "feature/a", strings.Repeat("a", max)} {
-		if !validInitialBranch(b) {
+		if !gateway.ValidShortBranch(b) {
 			t.Error(b)
 		}
 	}
 	for _, b := range []string{"", "refs/heads/topic", "refs/x", "a..b", "topic.lock", "a b", "x//y", "x\x7f", "非", strings.Repeat("a", max+1)} {
-		if validInitialBranch(b) {
+		if gateway.ValidShortBranch(b) {
 			t.Error(b)
 		}
 	}

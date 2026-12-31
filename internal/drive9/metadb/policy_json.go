@@ -78,7 +78,7 @@ type actor struct {
 }
 
 func (a actors) match(who actor) (active, matched bool, err error) {
-	for _, names := range [][]string{a.Users, a.Apps} {
+	for _, names := range [][]string{a.Users, a.Apps, a.Teams} {
 		for _, name := range names {
 			if strings.TrimSpace(name) == "" {
 				return false, false, errState
@@ -93,10 +93,6 @@ func (a actors) match(who actor) (active, matched bool, err error) {
 	}
 	for _, team := range a.Teams {
 		team = strings.TrimSpace(team)
-		if team == "" {
-			continue
-		}
-		active = true
 		for _, slug := range who.teams {
 			if strings.EqualFold(slug, team) {
 				return active, true, nil

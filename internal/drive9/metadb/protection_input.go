@@ -3,7 +3,6 @@ package metadb
 import (
 	"bytes"
 	"encoding/json"
-	"strings"
 )
 
 // Only the three top-level policy objects may be null.
@@ -78,13 +77,4 @@ func (p *protectionRow) setField(key, raw string) bool {
 	return true
 }
 
-// Reads ignore legacy empty team entries. New policies must not store them.
-func validMembers(a actors) bool {
-	for _, team := range a.Teams {
-		if strings.TrimSpace(team) == "" {
-			return false
-		}
-	}
-	_, _, err := a.match(actor{})
-	return err == nil
-}
+func validMembers(a actors) bool { _, _, err := a.match(actor{}); return err == nil }

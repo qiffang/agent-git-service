@@ -38,3 +38,17 @@ func TestRESTUnknown(t *testing.T) {
 		}
 	}
 }
+
+func TestRESTBranchBounds(t *testing.T) {
+	const base = "/api/v3/repos/gs1/demo/branches/"
+	for _, method := range []string{"GET", "PUT", "DELETE"} {
+		for _, name := range []string{"refs/heads/main", "中文", strings.Repeat("x", 1014), "a\x7f"} {
+			if _, err := ParseREST(method, base+name+"/protection"); err != ErrNotFound {
+				t.Fatal(method, name, err)
+			}
+		}
+		if _, err := ParseREST(method, base+strings.Repeat("x", 1013)+"/protection"); err != nil {
+			t.Fatal(method, err)
+		}
+	}
+}

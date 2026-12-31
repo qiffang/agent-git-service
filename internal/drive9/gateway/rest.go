@@ -80,7 +80,7 @@ func ParseREST(method, path string) (RESTRequest, error) {
 			if !ok {
 				continue
 			}
-			if branch == "" || plumbing.NewBranchReferenceName(branch).Validate() != nil {
+			if !ValidShortBranch(branch) {
 				return RESTRequest{}, ErrNotFound
 			}
 			r.Branch = branch
@@ -160,4 +160,16 @@ func CheckRepoCreate(s *pb.SessionStart) error {
 	}
 	_, err := ForegroundSubject(s)
 	return err
+}
+
+func ValidShortBranch(short string) bool {
+	if short == "" || strings.HasPrefix(short, "refs/") || len("refs/heads/")+len(short) > 1024 || plumbing.NewBranchReferenceName(short).Validate() != nil {
+		return false
+	}
+	for i := 0; i < len(short); i++ {
+		if short[i] <= 0x20 || short[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
 }

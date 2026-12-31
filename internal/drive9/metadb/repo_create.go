@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"strings"
 
-	"github.com/go-git/go-git/v5/plumbing"
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
 )
@@ -43,7 +41,7 @@ func (a *Authority) createRepo(ctx context.Context, op *gateway.Operation, serve
 	if req.DefaultBranch == "" {
 		req.DefaultBranch = "main"
 	}
-	if !validInitialBranch(req.DefaultBranch) {
+	if !gateway.ValidShortBranch(req.DefaultBranch) {
 		return op.RespondREST(422, nil)
 	}
 
@@ -79,18 +77,6 @@ func (a *Authority) createRepo(ctx context.Context, op *gateway.Operation, serve
 		return op.RespondREST(gateway.RESTStatus(err), nil)
 	}
 	return op.RespondREST(201, value)
-}
-
-func validInitialBranch(short string) bool {
-	if short == "" || strings.HasPrefix(short, "refs/") || len("refs/heads/")+len(short) > 1024 || plumbing.NewBranchReferenceName(short).Validate() != nil {
-		return false
-	}
-	for i := 0; i < len(short); i++ {
-		if short[i] <= 0x20 || short[i] >= 0x7f {
-			return false
-		}
-	}
-	return true
 }
 
 // Check the stored identity before asking Drive9 to verify directory access.
