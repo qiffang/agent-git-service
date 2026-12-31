@@ -892,3 +892,105 @@ func TestRepoPlanShape(t *testing.T) {
 		t.Fatal("unbounded scan")
 	}
 }
+
+// TxA finishes the first item, then TxB commits a second policy before
+// TxA locks the wake row. The older completion must preserve the new wake.
+func TestTiDBProtectionWake(t *testing.T) {
+	dsn := os.Getenv("DRIVE9_AGS_ISOLATED_TEST_DSN")
+	if dsn == "" {
+		t.Skip("isolated TiDB fixture required")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	open := func() *Store {
+		s, err := Open(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	a, b := open(), open()
+	r := initRequest(false)
+	r.TenantId = "fixture-" + uuid.NewString()
+	if out, err := a.Initialize(ctx, r); err != nil || out.GetMetaAuthEpoch() != 1 {
+		t.Fatal(out, err)
+	}
+	k := scope{r.TenantId, r.FsId}
+	target := readTarget{1, 1, "gs1", "demo"}
+	start := func(id string, epoch int64) *pb.SessionStart {
+		st := ownerStart()
+		st.OpId = id
+		st.SessionId = strings.Repeat(id, 64)
+		st.Scope.TenantId = k.tenant
+		if err := b.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
+			if epoch == 1 {
+				if err := exactlyOne(tx.ExecContext(ctx, insertBusinessRepo, k.tenant, k.fs, 1, 1, "demo", "owner-gs1/demo", "refs/heads/main", false, false)); err != nil {
+					return err
+				}
+			}
+			return exactlyOne(tx.ExecContext(ctx, claim, k.tenant, k.fs, st.SessionId, 3, id, st.Limits.DeadlineUnixMs, 1, epoch, st.Principal.SubjectType, st.Principal.SubjectId, make([]byte, 32)))
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	one := start("a", 1)
+	if err := a.commitProtection(ctx, one, 1, target, "main", nil); !errors.Is(err, gateway.ErrNotFound) {
+		t.Fatal(err)
+	}
+	if err := a.commitProtection(ctx, one, 1, target, "main", &protectionRow{restriction: `{"users":["x"]}`}); err != nil {
+		t.Fatal(err)
+	}
+	two := start("b", 2)
+	j1, j2 := policyJob{k, "policy:a", 3}, policyJob{k, "policy:b", 3}
+	err := a.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := j1.save(ctx, tx, "done", time.Now().UnixMilli()); err != nil {
+			return err
+		}
+		if err := b.commitProtection(ctx, two, 2, target, "main", nil); err != nil {
+			return err
+		}
+		return refreshWake(ctx, tx, k)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		err := a.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
+			q := policyRead{tx, k, 1}
+			var pending bool
+			var due, first int64
+			if err := q.row(ctx, lockDue, bucketFor(k)).Scan(&pending, &due); err != nil {
+				return err
+			}
+			if pending != want {
+				return errState
+			}
+			err := q.row(ctx, firstDue, "pending").Scan(&first)
+			if !want && errors.Is(err, sql.ErrNoRows) && due == 0 {
+				return nil
+			}
+			if !want || err != nil || first <= 0 || due != first {
+				return errState
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(true)
+	if result, err := a.finishPolicy(ctx, j2, "pending"); result != "pending" || err != nil {
+		t.Fatal(result, err)
+	}
+	check(true)
+	if result, err := b.finishPolicy(ctx, j2, "terminal"); result != "terminal" || err != nil {
+		t.Fatal(result, err)
+	}
+	if result, err := a.finishPolicy(ctx, j2, "pending"); result != "terminal" || err != nil {
+		t.Fatal(result, err)
+	}
+	check(false)
+}

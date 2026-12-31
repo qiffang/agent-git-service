@@ -131,3 +131,11 @@ CREATE TABLE workflow_runs (
  conclusion VARBINARY(32) NOT NULL,
  PRIMARY KEY (tenant_id,fs_id,repo_id,head_sha,name,updated_at,id)
 );
+CREATE TABLE ags_policy_coordinations (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ change_id VARBINARY(255) NOT NULL, fs_generation BIGINT NOT NULL,
+ state VARBINARY(16) NOT NULL,
+ attempts INT NOT NULL, next_due BIGINT NOT NULL, updated_ms BIGINT NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,change_id),
+ KEY by_state_due (tenant_id,fs_id,state,next_due,change_id)
+);

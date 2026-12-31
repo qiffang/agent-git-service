@@ -101,6 +101,16 @@ func (s *stmt) ExecContext(_ context.Context, args []driver.NamedValue) (driver.
 		return f.apply(s.q, args)
 	}
 	switch s.q {
+	case putPending, advanceSession, putProtection, replaceProtection, deleteProtection, setDue, seedWake:
+		if f.locks != 16 {
+			f.t.Error("policy before gates")
+		}
+		if f.fail == s.q {
+			return nil, io.ErrUnexpectedEOF
+		}
+		if s.q == replaceProtection || s.q == advanceSession && f.fail == "stale pin" {
+			return driver.RowsAffected(0), nil
+		}
 	case advance:
 		if f.locks != 16 || args[4].Value != int64(f.updates) || args[0].Value != int64(8) {
 			f.t.Error("write order", args)
@@ -157,6 +167,17 @@ func (s *stmt) QueryContext(_ context.Context, args []driver.NamedValue) (driver
 	}
 	r := &row{}
 	switch s.q {
+	case lockChange:
+		r.data = []driver.Value{7, false, 3, false}
+		r.done = f.fail != "conflict"
+	case lockProtection:
+		r.data = []driver.Value{1}
+		r.done = f.fail == "absent" || f.fail == putProtection
+	case lockBusinessRepo:
+		r.data = []driver.Value{1, "demo", "owner-gs1/demo", "refs/heads/main", f.fail == "archived", f.fail == "disabled"}
+	case lockDue:
+		r.data = []driver.Value{false, 0}
+		r.done = f.fail == seedWake
 	case isolation:
 		r.data = []driver.Value{"READ-COMMITTED", "pessimistic"}
 		if f.fail == "isolation" {
@@ -422,13 +443,13 @@ func TestOpenSettings(t *testing.T) {
 }
 
 func TestAuditShape(t *testing.T) {
-	for _, q := range []string{listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, retryRepo, finishRepo, ownerSpace, lockOwner, insertSubject, insertOwner, incrementSequence, gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
+	for _, q := range []string{lockPolicyJob, updatePolicyJob, firstDue, ensureWake, lockChange, putPending, advanceSession, lockProtection, putProtection, replaceProtection, deleteProtection, lockDue, setDue, listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, retryRepo, finishRepo, ownerSpace, lockOwner, insertSubject, insertOwner, incrementSequence, gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
 		if audit(q) != nil {
 			t.Error(q)
 		}
 	}
 	for _, q := range []string{
-		listRepos + " OFFSET ?", strings.Replace(listRepos, "name>?", "name>=?", 1), strings.Replace(gate, "auth_epoch", "?", 1),
+		firstDue + " OFFSET ?", ensureWake + " ON DUPLICATE KEY UPDATE bucket=?", deleteProtection + " OR TRUE", deleteProtection + " LIMIT 1", listRepos + " OFFSET ?", strings.Replace(listRepos, "name>?", "name>=?", 1), strings.Replace(gate, "auth_epoch", "?", 1),
 		strings.Replace(gate, "auth_epoch", "(SELECT user_id FROM ags_subjects)", 1),
 		strings.Replace(gate, "perm_gates", "(SELECT * FROM perm_gates) AS x", 1),
 		strings.Replace(gate, "perm_gates", "perm_gates JOIN ags_sessions ON 1=1", 1),
