@@ -3,9 +3,10 @@ package gateway
 import (
 	"context"
 	"errors"
-	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"os"
 	"testing"
+
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 )
 
 func TestRESTBindFailure(t *testing.T) {
@@ -56,9 +57,66 @@ func TestRESTResponse(t *testing.T) {
 	}
 }
 
+type restBindPolicy struct{ req *pb.BindRepoRequest }
+
+func (p restBindPolicy) ResolveRepository(context.Context, *pb.SessionStart, uint64, pb.RepoSlot) (*pb.BindRepoRequest, error) {
+	return p.req, nil
+}
+
+func TestRESTLocalBindDenial(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want int32
+	}{
+		{"space", 404}, {"scope", 404}, {"read", 404}, {"read before write", 404}, {"write", 403}, {"readonly", 403}, {"create", 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &pb.BindRepoRequest{Slot: 1, RepoId: "2", Space: "space", RepoName: "demo", Mode: pb.AccessMode_ACCESS_MODE_READ_ONLY}
+			s, w, _, st := setup(t, func(ctx context.Context, op *Operation) error {
+				repo, err := op.Repository(ctx, restBindPolicy{req}, 1)
+				if repo != nil || !errors.Is(err, os.ErrPermission) {
+					return ErrProtocol
+				}
+				return op.RespondREST(RESTStatus(err), nil)
+			})
+			st.HttpRequest = &pb.HttpRequestMeta{Method: "GET", Path: "/api/v3/repos/space/demo"}
+			st.Limits.MaxFrameBytes = 256
+			if tc.want == 403 || tc.name == "read before write" {
+				req.Mode = pb.AccessMode_ACCESS_MODE_READ_WRITE
+				st.HttpRequest = &pb.HttpRequestMeta{Method: "POST", Path: "/api/v3/repos/space/demo/git/refs"}
+			}
+			switch tc.name {
+			case "space":
+				req.Space = "other"
+			case "scope":
+				st.Principal.ScopedRepoName = "other"
+			case "read":
+				st.Principal.AllowedActions = []string{"write"}
+			case "read before write":
+				st.Principal.AllowedActions = nil
+			case "write":
+				st.Principal.AllowedActions = []string{"read"}
+			case "readonly":
+				st.Principal.WorkspaceReadOnly = true
+			case "create":
+				req.CreateIfMissing = true
+				st.HttpRequest.Path = "/api/v3/user/repos"
+			}
+			done := run(s, w)
+			// The first frame after Started must be the response, never BindRepo.
+			if f := w.next(t); f.GetHttpResponseHead().GetStatusCode() != tc.want {
+				t.Fatal(f)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestRESTBindResponse(t *testing.T) {
 	s, w, _, st := setup(t, func(ctx context.Context, op *Operation) error {
-		_, err := op.mux.bind(ctx, &pb.BindRepoRequest{Slot: 1, RepoId: "2", Space: "space", RepoName: "demo", Mode: pb.AccessMode_ACCESS_MODE_READ_ONLY}, false)
+		_, err := op.Repository(ctx, restBindPolicy{&pb.BindRepoRequest{Slot: 1, RepoId: "2", Space: "space", RepoName: "demo", Mode: pb.AccessMode_ACCESS_MODE_READ_ONLY}}, 1)
 		if !errors.Is(err, os.ErrPermission) {
 			return ErrProtocol
 		}

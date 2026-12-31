@@ -90,12 +90,12 @@ func (op *Operation) bindResolved(ctx context.Context, policy RepositoryPolicy, 
 	}
 	p := op.start.Principal
 	write := req.Mode == pb.AccessMode_ACCESS_MODE_READ_WRITE
-	action := "read"
-	if write {
-		action = "write"
+	// Hide out-of-scope repositories even when write permission is also missing.
+	if req.Space != p.Space || p.ScopedRepoName != "" && p.ScopedRepoName != req.RepoName || !slices.Contains(p.AllowedActions, "read") {
+		return nil, "", bindFailure{404}
 	}
-	if req.Space != p.Space || p.ScopedRepoName != "" && p.ScopedRepoName != req.RepoName || !slices.Contains(p.AllowedActions, "read") || !slices.Contains(p.AllowedActions, action) || write && p.WorkspaceReadOnly || req.CreateIfMissing && !slices.Contains(p.AllowedActions, "create") {
-		return nil, "", os.ErrPermission
+	if write && (p.WorkspaceReadOnly || !slices.Contains(p.AllowedActions, "write")) || req.CreateIfMissing && !slices.Contains(p.AllowedActions, "create") {
+		return nil, "", bindFailure{403}
 	}
 	route, routeErr := ParseSmart(op.start)
 	if routeErr == nil {
