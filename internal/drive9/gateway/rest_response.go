@@ -12,7 +12,10 @@ import (
 
 // Retain the existing permission sentinel for Smart HTTP callers. Never
 // propagate a backend message or code into the client response.
-type bindFailure struct{ status int }
+type bindFailure struct {
+	status       int
+	createDenied bool
+}
 
 func (e bindFailure) Error() string { return os.ErrPermission.Error() }
 func (e bindFailure) Unwrap() error { return os.ErrPermission }
@@ -20,14 +23,22 @@ func (e bindFailure) Unwrap() error { return os.ErrPermission }
 func failedBind(code string) error {
 	switch code {
 	case "ERR_REPO_READ_REQUIRED", "ERR_REPO_NOT_FOUND", "ERR_REPO_OUT_OF_SCOPE":
-		return bindFailure{404}
+		return bindFailure{status: 404, createDenied: code == "ERR_REPO_READ_REQUIRED"}
 	case "ERR_REPO_WRITE_REQUIRED", "ERR_REPO_CREATE_REQUIRED", "ERR_WORKSPACE_READ_ONLY", "ERR_REPO_FROZEN", "ERR_AUTH_EPOCH_MISMATCH", "ERR_PACKED_REFS_UNSUPPORTED":
-		return bindFailure{403}
+		return bindFailure{status: 403}
 	case "ERR_REPO_WRITE_BUSY":
-		return bindFailure{409}
+		return bindFailure{status: 409}
 	default:
-		return bindFailure{503}
+		return bindFailure{status: 503, createDenied: code == "ERR_PERMISSION_DENIED" || code == "ERR_SESSION_READ_ONLY"}
 	}
+}
+
+func CreateStatus(err error) int {
+	var failure bindFailure
+	if errors.As(err, &failure) && failure.createDenied {
+		return 403
+	}
+	return RESTStatus(err)
 }
 
 func RESTStatus(err error) int {

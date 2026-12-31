@@ -58,7 +58,7 @@ func TestTiDBAdmission(t *testing.T) {
 			{scopedRepo, []any{k.tenant, fs, 1, "demo"}},
 			{lookupRepo, []any{k.tenant, fs, "gs1", "demo"}},
 			{finishRepo, []any{true, k.tenant, fs, "gs1", "demo", 1, 11, "create:op", false}},
-			{retryRepo, []any{"create:retry", k.tenant, fs, "gs1", "demo", 1, 11, "create:op", false}},
+			{retryRepo, []any{"create:retry", "develop", k.tenant, fs, "gs1", "demo", 1, 11, "create:op", false}},
 			{userQuery, []any{k.tenant, fs, 1}},
 			{repoQuery, []any{k.tenant, fs, 1}},
 			{collabQuery, []any{k.tenant, fs, 1, 2}},
@@ -582,9 +582,9 @@ func testTiDBCreation(t *testing.T, kind string) {
 			}
 			var ready bool
 			var id, gen int64
-			var op string
-			err := tx.QueryRowContext(ctx, lookupRepo, tenant, fs, "gs1", "demo").Scan(&id, &op, &ready, &gen)
-			if fs == "ws" && (err != nil || !ready || id != 1 || gen != 3 || op != second.current.op) || fs == "other" && !errors.Is(err, sql.ErrNoRows) {
+			var op, initial string
+			err := tx.QueryRowContext(ctx, lookupRepo, tenant, fs, "gs1", "demo").Scan(&id, &op, &ready, &gen, &initial)
+			if fs == "ws" && (err != nil || !ready || id != 1 || gen != 3 || op != second.current.op || initial != "main") || fs == "other" && !errors.Is(err, sql.ErrNoRows) {
 				return errState
 			}
 			if e := tx.QueryRowContext(ctx, lockSequence, tenant, fs, "user").Scan(&n); e != nil {
@@ -606,7 +606,7 @@ func testTiDBCreation(t *testing.T, kind string) {
 			var name, full, branch string
 			var archived, disabled bool
 			re := tx.QueryRowContext(ctx, lockBusinessRepo, tenant, fs, 1).Scan(&owner, &name, &full, &branch, &archived, &disabled)
-			if fs == "ws" && (ue != nil || login != "owner-gs1" || re != nil || owner != 1 || name != "demo" || full != "owner-gs1/demo" || branch != "main" || archived || disabled) || fs == "other" && (!errors.Is(ue, sql.ErrNoRows) || !errors.Is(re, sql.ErrNoRows)) {
+			if fs == "ws" && (ue != nil || login != "owner-gs1" || re != nil || owner != 1 || name != "demo" || full != "owner-gs1/demo" || branch != "refs/heads/main" || archived || disabled) || fs == "other" && (!errors.Is(ue, sql.ErrNoRows) || !errors.Is(re, sql.ErrNoRows)) {
 				return errState
 			}
 			e := verifyOwner(ctx, tx, scope{tenant, fs}, "gs1", 1, 3)
@@ -679,6 +679,55 @@ func testTiDBCreation(t *testing.T, kind string) {
 		}
 		_, err := q.repoJSON(ctx, target, base)
 		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A retry takes over the aborted operation in place. A later recovery
+	// of its committed bind must use that attempt's branch, not its own.
+	var attempt *discovery
+	for i, id := range []string{"e", "f", "1"} {
+		st := makeStart(id)
+		st.Principal.Space = "gs3"
+		st.HttpRequest = &pb.HttpRequestMeta{Method: "POST", Path: "/api/v3/user/repos", HasBody: true}
+		replica := replicas[i%2]
+		epoch, e := replica.Admit(ctx, st)
+		if e != nil {
+			t.Fatal(e)
+		}
+		attempt = &discovery{a: replica, start: st, k: k, epoch: epoch, route: gateway.SmartRequest{Space: "gs3", Repo: "demo"}, create: &createRequest{Name: "demo", DefaultBranch: "topic/" + id}}
+		if e = attempt.reserve(ctx); e != nil || attempt.current.id != 3 || attempt.creating != (i == 0) {
+			t.Fatal(attempt.current, e)
+		}
+		if i == 0 {
+			continue
+		}
+		if attempt.current.branch != "topic/"+[]string{"", "e", "f"}[i] {
+			t.Fatal(attempt.current)
+		}
+		if e = attempt.transition(ctx, i == 2); e != nil {
+			t.Fatal(e)
+		}
+	}
+	err = replicas[1].run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
+		var stored reservation
+		if e := stored.load(ctx, tx, k, attempt.route, 3); e != nil {
+			return e
+		}
+		if !stored.ready || stored.branch != "topic/f" || stored.op != "create:f" || stored.id != 3 {
+			return errState
+		}
+		var owner int64
+		var name, full, branch string
+		var archived, disabled bool
+		if e := tx.QueryRowContext(ctx, repoQuery, k.tenant, k.fs, stored.id).Scan(&owner, &name, &full, &branch, &archived, &disabled); e != nil {
+			return e
+		}
+		if branch != "refs/heads/topic/f" || full != "owner-gs3/demo" {
+			return errState
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)

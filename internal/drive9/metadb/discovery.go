@@ -16,9 +16,10 @@ import (
 )
 
 type reservation struct {
-	id    int64
-	op    string
-	ready bool
+	branch string
+	id     int64
+	op     string
+	ready  bool
 }
 
 type discovery struct {
@@ -31,6 +32,7 @@ type discovery struct {
 	k        scope
 	current  reservation
 	creating bool
+	create   *createRequest
 }
 
 // OpenOwnerDiscovery is for create-authorized push discovery. The caller must
@@ -55,6 +57,13 @@ func (a *Authority) OpenOwnerDiscovery(ctx context.Context, op *gateway.Operatio
 
 func (d *discovery) ResolveRepository(ctx context.Context, start *pb.SessionStart, epoch uint64, slot pb.RepoSlot) (*pb.BindRepoRequest, error) {
 	route, e := gateway.OwnerDiscovery(start)
+	if d.create != nil {
+		e = gateway.CheckRepoCreate(start)
+		if e != nil || !gateway.CanonicalRepoName(d.create.Name) || start.Principal.ScopedRepoName != "" && start.Principal.ScopedRepoName != d.create.Name {
+			return nil, gateway.ErrDenied
+		}
+		route = gateway.SmartRequest{Space: start.Principal.Space, Repo: d.create.Name}
+	}
 	if e != nil || slot != pb.RepoSlot_REPO_SLOT_PRIMARY || d.start != nil {
 		return nil, gateway.ErrDenied
 	}
@@ -75,9 +84,14 @@ func (d *discovery) ResolveRepository(ctx context.Context, start *pb.SessionStar
 	b := &pb.BindRepoRequest{Slot: slot, Space: route.Space, RepoName: route.Repo, RepoId: strconv.FormatInt(d.current.id, 10), Mode: pb.AccessMode_ACCESS_MODE_READ_ONLY}
 	if d.creating {
 		b.CreateIfMissing = true
-		b.Mode = pb.AccessMode_ACCESS_MODE_READ_WRITE
-		b.DefaultBranch = "refs/heads/main"
 		b.OpId = d.current.op
+		b.Mode = pb.AccessMode_ACCESS_MODE_READ_WRITE
+		b.DefaultBranch = "refs/heads/" + d.current.branch
+	} else if d.create != nil {
+		if e = d.gated(ctx, d.checkExisting); e != nil {
+			return nil, e
+		}
+		b.Mode = pb.AccessMode_ACCESS_MODE_READ_WRITE
 	}
 	return b, nil
 }
@@ -111,14 +125,21 @@ func (d *discovery) lookup(ctx context.Context, tx *sql.Tx) error {
 
 func (r *reservation) load(ctx context.Context, tx *sql.Tx, k scope, route gateway.SmartRequest, generation int64) error {
 	var gen int64
-	if e := tx.QueryRowContext(ctx, lookupRepo, k.tenant, k.fs, route.Space, route.Repo).Scan(&r.id, &r.op, &r.ready, &gen); e != nil {
+	if e := tx.QueryRowContext(ctx, lookupRepo, k.tenant, k.fs, route.Space, route.Repo).Scan(&r.id, &r.op, &r.ready, &gen, &r.branch); e != nil {
 		return e
 	}
 	op, e := gateway.CreationID(strings.TrimPrefix(r.op, "create:"))
-	if gen != generation || r.id < 1 || e != nil || op != r.op {
+	if !validInitialBranch(r.branch) || gen != generation || r.id < 1 || e != nil || op != r.op {
 		return errState
 	}
 	return nil
+}
+
+func (d *discovery) initialBranch() string {
+	if d.create != nil {
+		return d.create.DefaultBranch
+	}
+	return "main"
 }
 
 func (d *discovery) reserve(ctx context.Context) error {
@@ -148,10 +169,10 @@ func (d *discovery) reserve(ctx context.Context) error {
 		if e = exactlyOne(tx.ExecContext(ctx, incrementSequence, next+1, d.k.tenant, d.k.fs, "repo", next)); e != nil {
 			return e
 		}
-		if e = exactlyOne(tx.ExecContext(ctx, insertRepo, d.k.tenant, d.k.fs, d.route.Space, d.route.Repo, d.start.Scope.FsGeneration, next, op, false)); e != nil {
+		if e = exactlyOne(tx.ExecContext(ctx, insertRepo, d.k.tenant, d.k.fs, d.route.Space, d.route.Repo, d.start.Scope.FsGeneration, next, op, false, d.initialBranch())); e != nil {
 			return e
 		}
-		d.current = reservation{id: next, op: op}
+		d.current = reservation{id: next, op: op, branch: d.initialBranch()}
 		d.creating = true
 		return nil
 	})
@@ -161,17 +182,18 @@ func (d *discovery) reserve(ctx context.Context) error {
 // loses the compare-and-swap and must not send another creation bind.
 func (d *discovery) transition(ctx context.Context, committed bool) error {
 	q := finishRepo
-	var value any = true
+	values := []any{true}
 	r := d.current
 	if !committed {
 		op, e := gateway.CreationID(d.start.OpId)
 		if e != nil || op == r.op {
 			return receive.ErrUnknown
 		}
-		q, value = retryRepo, op
+		q, values = retryRepo, []any{op, d.initialBranch()}
 	}
 	e := d.gated(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		err := exactlyOne(tx.ExecContext(ctx, q, value, d.k.tenant, d.k.fs, d.route.Space, d.route.Repo, d.start.Scope.FsGeneration, r.id, r.op, false))
+		args := append(values, d.k.tenant, d.k.fs, d.route.Space, d.route.Repo, d.start.Scope.FsGeneration, r.id, r.op, false)
+		err := exactlyOne(tx.ExecContext(ctx, q, args...))
 		if err != nil || !committed {
 			return err
 		}
@@ -181,7 +203,8 @@ func (d *discovery) transition(ctx context.Context, committed bool) error {
 		d.creating = !committed
 		d.current.ready = committed
 		if !committed {
-			d.current.op = value.(string)
+			d.current.op = values[0].(string)
+			d.current.branch = d.initialBranch()
 		}
 	}
 	return e

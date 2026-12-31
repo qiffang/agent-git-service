@@ -19,7 +19,7 @@ func (s *Store) SmartAuthority() (*Authority, error) {
 type smartPolicy struct{ store *Store }
 
 func (p smartPolicy) AuthorizeEnrollment(ctx context.Context, s *pb.SessionStart, route gateway.SmartRequest, epoch uint64) error {
-	r, err := gateway.OwnerDiscovery(s)
+	r, err := enrollmentRoute(s)
 	if err != nil || r != route {
 		return gateway.ErrDenied
 	}
@@ -41,7 +41,9 @@ func (p smartPolicy) check(ctx context.Context, s *pb.SessionStart, uid int64, e
 	}
 	r, err := gateway.ParseSmart(s)
 	var rest gateway.RESTRequest
-	if err != nil {
+	if gateway.RepoCreate(s) {
+		r, err = enrollmentRoute(s)
+	} else if err != nil {
 		rest, err = gateway.RESTRead(s)
 		r = gateway.SmartRequest{Space: s.Principal.Space, Repo: rest.Repo}
 	}
@@ -65,8 +67,18 @@ func (p smartPolicy) check(ctx context.Context, s *pb.SessionStart, uid int64, e
 		if v.deleted || v.generation != s.Scope.FsGeneration || uint64(v.epoch) != epoch || s.Limits.DeadlineUnixMs <= time.Now().UnixMilli() {
 			return gateway.ErrDenied
 		}
+		if gateway.RepoCreate(s) {
+			if uid == 0 {
+				_, e := q.spaceOwner(ctx, r.Space, v.generation)
+				if errors.Is(e, sql.ErrNoRows) {
+					return nil
+				}
+				return e
+			}
+			return q.checkSpaceActor(ctx, s, uid)
+		}
 		if rest.Route == gateway.RepoList {
-			return q.checkList(ctx, s, uid)
+			return q.checkSpaceActor(ctx, s, uid)
 		}
 		if rest.Repo != "" {
 			if uid <= 0 {

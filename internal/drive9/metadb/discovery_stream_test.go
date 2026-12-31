@@ -20,6 +20,7 @@ import (
 
 type discoveryStream struct {
 	grpc.ServerStream
+	requestBody    string
 	bindError      string
 	binds          int
 	status         int32
@@ -43,6 +44,10 @@ func (w *discoveryStream) Recv() (*pb.ServerFrame, error) {
 	}
 }
 func (w *discoveryStream) Send(frame *pb.AGSFrame) error {
+	if frame.GetHttpBodyCredit() != nil && w.requestBody != "" {
+		w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_HttpBody{HttpBody: &pb.HttpBodyChunk{Data: []byte(w.requestBody), Eof: true}}}
+		w.requestBody = ""
+	}
 	if q := frame.GetBindRepo(); q != nil {
 		w.bind = q
 		w.binds++

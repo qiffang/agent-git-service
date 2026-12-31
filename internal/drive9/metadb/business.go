@@ -69,12 +69,12 @@ func (d *discovery) registerRepository(ctx context.Context, tx *sql.Tx) error {
 	var archived, disabled bool
 	err = tx.QueryRowContext(ctx, lockBusinessRepo, k.tenant, k.fs, id).Scan(&owner, &stored, &fullName, &branch, &archived, &disabled)
 	if errors.Is(err, sql.ErrNoRows) {
-		return exactlyOne(tx.ExecContext(ctx, insertBusinessRepo, k.tenant, k.fs, id, user, name, full, "main", false, false))
+		return exactlyOne(tx.ExecContext(ctx, insertBusinessRepo, k.tenant, k.fs, id, user, name, full, "refs/heads/"+d.current.branch, false, false))
 	}
 	if err != nil {
 		return err
 	}
-	if owner != user || stored != name || fullName != full || branch != "main" || archived || disabled {
+	if owner != user || stored != name || fullName != full || branch != "refs/heads/"+d.current.branch || archived || disabled {
 		return errState
 	}
 	return nil

@@ -61,6 +61,9 @@ func (f *fake) policyRows(q string, args []driver.NamedValue) (driver.Rows, erro
 			return result(int64(8), "demo", "group/demo", "main", false, false)
 		}
 		def := "refs/heads/main"
+		if f.ownerTx.businessBranch != "" {
+			def = f.ownerTx.businessBranch
+		}
 		if tc == "bad default" {
 			def = " "
 		}

@@ -144,3 +144,20 @@ func RESTRead(s *pb.SessionStart) (RESTRequest, error) {
 	}
 	return r, nil
 }
+
+// RepoCreate identifies the route before reading the name from the body.
+// The requested name and the actual directory grant are checked at bind.
+func RepoCreate(s *pb.SessionStart) bool {
+	h := s.GetHttpRequest()
+	return h.GetMethod() == "POST" && h.GetPath() == "/api/v3/user/repos"
+}
+
+func CheckRepoCreate(s *pb.SessionStart) error {
+	p := s.GetPrincipal()
+	if !RepoCreate(s) || p == nil || s.PushIntent != nil || p.WorkspaceReadOnly ||
+		!slices.Contains(p.AllowedActions, "read") || !slices.Contains(p.AllowedActions, "write") || !slices.Contains(p.AllowedActions, "create") {
+		return ErrDenied
+	}
+	_, err := ForegroundSubject(s)
+	return err
+}

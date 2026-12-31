@@ -204,6 +204,11 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 	if start.Scope.DataAuthEpoch == 0 || start.Principal.Space == "" || len(start.Principal.Space) > 255 {
 		return 0, gateway.ErrDenied
 	}
+	if gateway.RepoCreate(start) {
+		if err := gateway.CheckRepoCreate(start); err != nil {
+			return 0, err
+		}
+	}
 	list := isList(start)
 	if start.GetHttpRequest().GetMethod() == "GET" && start.HttpRequest.Path == "/api/v3/user/repos" && !list {
 		_, err := gateway.RESTRead(start)
@@ -248,7 +253,7 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 				return e
 			}
 			if original == 0 {
-				return (policyRead{tx: tx, k: k}).checkList(ctx, start, 0)
+				return (policyRead{tx: tx, k: k}).checkSpaceActor(ctx, start, 0)
 			}
 		}
 		var newSubject, newOwner bool

@@ -140,3 +140,16 @@ func TestRESTBindResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCreateStatus(t *testing.T) {
+	for _, code := range []string{"ERR_REPO_READ_REQUIRED", "ERR_REPO_WRITE_REQUIRED", "ERR_REPO_CREATE_REQUIRED", "ERR_PERMISSION_DENIED", "ERR_AUTH_EPOCH_MISMATCH", "ERR_SESSION_READ_ONLY"} {
+		if CreateStatus(failedBind(code)) != 403 {
+			t.Error(code)
+		}
+	}
+	for code, status := range map[string]int{"ERR_REPO_WRITE_BUSY": 409, "ERR_REPO_NOT_FOUND": 404, "unknown": 503} {
+		if CreateStatus(failedBind(code)) != status {
+			t.Error(code)
+		}
+	}
+}

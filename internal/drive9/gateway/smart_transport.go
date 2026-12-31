@@ -21,7 +21,11 @@ func (a smartAuthority) Admit(ctx context.Context, st *pb.SessionStart) (uint64,
 		if strings.HasSuffix(name, ".git") && (endpoint == "info/refs" || endpoint == "git-upload-pack" || endpoint == "git-receive-pack") {
 			return 0, ErrDenied
 		}
-		if _, err := RESTRead(st); err != nil {
+		if RepoCreate(st) {
+			if err := CheckRepoCreate(st); err != nil {
+				return 0, err
+			}
+		} else if _, err := RESTRead(st); err != nil {
 			return 0, err
 		}
 		return a.Authority.Admit(ctx, st)

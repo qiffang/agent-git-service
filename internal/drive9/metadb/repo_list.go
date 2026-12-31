@@ -81,7 +81,7 @@ func isList(s *pb.SessionStart) bool {
 	return err == nil && r.Route == gateway.RepoList
 }
 
-func (q policyRead) checkList(ctx context.Context, s *pb.SessionStart, uid int64) error {
+func (q policyRead) checkSpaceActor(ctx context.Context, s *pb.SessionStart, uid int64) error {
 	owner, err := q.spaceOwner(ctx, s.Principal.Space, s.Scope.FsGeneration)
 	if uid == 0 {
 		if errors.Is(err, sql.ErrNoRows) {

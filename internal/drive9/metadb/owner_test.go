@@ -16,6 +16,7 @@ import (
 )
 
 type ownerRows struct {
+	businessBranch                      string
 	pin                                 int64
 	ownerMapping                        int64
 	ownerName                           string
@@ -46,7 +47,7 @@ func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) 
 		}
 		return &row{data: []driver.Value{"User", d.login}, done: d.login == "" || a[2].Value != d.user}, nil
 	case lockBusinessRepo:
-		return &row{data: []driver.Value{d.owner, "demo", d.fullName, "main", false, false}, done: d.fullName == ""}, nil
+		return &row{data: []driver.Value{d.owner, "demo", d.fullName, "refs/heads/main", false, false}, done: d.fullName == ""}, nil
 	case gate, lockGate:
 		if q == lockGate {
 			f.locks++
@@ -77,10 +78,14 @@ func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) 
 	case pinned:
 		return &row{data: []driver.Value{d.pin}, done: d.session != a[2].Value}, nil
 	case lookupRepo:
+		branch := d.repo.branch
+		if branch == "" {
+			branch = "main"
+		}
 		if a[2].Value != "gs1" || a[3].Value != "demo" {
 			f.t.Fatal("route")
 		}
-		return &row{data: []driver.Value{d.repo.id, d.repo.op, d.repo.ready, int64(3)}, done: d.repo.id == 0}, nil
+		return &row{data: []driver.Value{d.repo.id, d.repo.op, d.repo.ready, int64(3), branch}, done: d.repo.id == 0}, nil
 	case lockSequence:
 		if a[2].Value == "repo" && f.locks == 1 {
 			if f.fail == "peerRepo" {
@@ -123,16 +128,22 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 		}
 		d.login = a[4].Value.(string)
 	case insertBusinessRepo:
-		if a[2].Value != d.repo.id || a[3].Value != d.owner || a[4].Value != "demo" || a[6].Value != "main" || a[7].Value != false || a[8].Value != false {
+		if a[2].Value != d.repo.id || a[3].Value != d.owner || a[4].Value != "demo" || a[6].Value != "refs/heads/"+d.repo.branch && !(d.repo.branch == "" && a[6].Value == "refs/heads/main") || a[7].Value != false || a[8].Value != false {
 			return nil, errState
 		}
 		d.fullName = a[5].Value.(string)
+		d.businessBranch = a[6].Value.(string)
 	case insertRepo:
 		if d.repo.id != 0 || a[2].Value != "gs1" || a[3].Value != "demo" || a[4].Value != int64(3) || a[7].Value != false {
 			f.t.Fatal("insert repo")
 		}
-		d.repo = reservation{id: a[5].Value.(int64), op: a[6].Value.(string)}
+		d.repo = reservation{id: a[5].Value.(int64), op: a[6].Value.(string), branch: a[8].Value.(string)}
 	case finishRepo, retryRepo:
+		var branch string
+		if q == retryRepo {
+			branch = a[1].Value.(string)
+			a = append([]driver.NamedValue{a[0]}, a[2:]...)
+		}
 		if a[3].Value != "gs1" || a[4].Value != "demo" || a[5].Value != int64(3) || a[6].Value != d.repo.id || a[7].Value != d.repo.op || a[8].Value != d.repo.ready {
 			return driver.RowsAffected(0), nil
 		}
@@ -140,6 +151,7 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 			d.repo.ready = a[0].Value.(bool)
 		} else {
 			d.repo.op = a[0].Value.(string)
+			d.repo.branch = branch
 		}
 	case incrementSequence:
 		if f.fail == "key sequence" && d.owner != 0 {
@@ -503,5 +515,46 @@ func TestLocalOwnerSubjectBySpace(t *testing.T) {
 	s.Principal.SubjectId += ":gs3"
 	if _, e := localSubject(s); e == nil {
 		t.Fatal("unexpected local id on wire")
+	}
+}
+
+func TestRESTCreateEnrollment(t *testing.T) {
+	for _, kind := range []string{"workspace_owner", "scoped_api_key", "credential_lineage"} {
+		t.Run(kind, func(t *testing.T) {
+			s, f := fixture(t, "")
+			d := &ownerRows{epoch: 7, next: 9, repoNext: 11}
+			f.owner = d
+			a, err := s.SmartAuthority()
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := ownerStart()
+			st.HttpRequest = &pb.HttpRequestMeta{Method: "POST", Path: "/api/v3/user/repos", HasBody: true}
+			p := st.Principal
+			if kind != "workspace_owner" {
+				p.SubjectType, p.SubjectId = kind, "iam:actor"
+				if kind == "scoped_api_key" {
+					p.ApiKeyId, p.SubjectId = "k", "drive9_apikey:k"
+				}
+				d.subjectType, d.subjectID = kind, p.SubjectId
+			}
+			before := *d
+			p.WorkspaceReadOnly = true
+			if _, err = a.Admit(t.Context(), st); !errors.Is(err, gateway.ErrDenied) || *d != before {
+				t.Fatal(err, d)
+			}
+			p.WorkspaceReadOnly = false
+			epoch, err := a.Admit(t.Context(), st)
+			if err != nil || epoch != 7 || d.owner != 9 || !d.enabled || d.pin != d.user || d.user <= 0 || (d.user == d.owner) != (kind == "workspace_owner") {
+				t.Fatal(epoch, err, d)
+			}
+			if err = a.Check(t.Context(), st, epoch); err != nil || d.repoNext != 11 || d.repo.id != 0 || d.fullName != "" {
+				t.Fatal(err, d)
+			}
+			d.enabled = false
+			if err = a.Check(t.Context(), st, epoch); !errors.Is(err, gateway.ErrDenied) {
+				t.Fatal(err)
+			}
+		})
 	}
 }

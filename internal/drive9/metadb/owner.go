@@ -14,7 +14,17 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// OwnerPolicy is an explicit opt-in to first push enrollment. Check pending
+func enrollmentRoute(start *pb.SessionStart) (gateway.SmartRequest, error) {
+	if gateway.RepoCreate(start) {
+		if e := gateway.CheckRepoCreate(start); e != nil {
+			return gateway.SmartRequest{}, e
+		}
+		return gateway.SmartRequest{Space: start.Principal.Space}, nil
+	}
+	return gateway.OwnerDiscovery(start)
+}
+
+// OwnerPolicy is an explicit opt-in to first push or REST creation enrollment. Check pending
 // denials and local policy for the exact target before permitting enrollment.
 // The normal repository and branch checks still apply to every operation.
 type OwnerPolicy interface {
@@ -26,7 +36,7 @@ func (a *Authority) enrollment(ctx context.Context, k scope, start *pb.SessionSt
 	if !ok {
 		return 0, nil
 	}
-	route, e := gateway.OwnerDiscovery(start)
+	route, e := enrollmentRoute(start)
 	if e != nil {
 		return 0, nil
 	}

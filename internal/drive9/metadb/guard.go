@@ -22,11 +22,11 @@ var errScope = errors.New("metadata scope rejected")
 // Only exact, reviewed single-table statements are admitted. All templates
 // use the first two parameters for K. UPDATE offsets match their SET lists.
 const (
-	lookupRepo        = "SELECT repo_id,creation_op,ready,fs_generation FROM ags_repo_reservations WHERE tenant_id=? AND fs_id=? AND space_id=? AND repo_name=?"
-	insertRepo        = "INSERT INTO ags_repo_reservations (tenant_id,fs_id,space_id,repo_name,fs_generation,repo_id,creation_op,ready) VALUES (?,?,?,?,?,?,?,?)"
+	lookupRepo        = "SELECT repo_id,creation_op,ready,fs_generation,default_branch FROM ags_repo_reservations WHERE tenant_id=? AND fs_id=? AND space_id=? AND repo_name=?"
+	insertRepo        = "INSERT INTO ags_repo_reservations (tenant_id,fs_id,space_id,repo_name,fs_generation,repo_id,creation_op,ready,default_branch) VALUES (?,?,?,?,?,?,?,?,?)"
 	pendingRepo       = " WHERE tenant_id=? AND fs_id=? AND space_id=? AND repo_name=? AND fs_generation=? AND repo_id=? AND creation_op=? AND ready=?"
 	finishRepo        = "UPDATE ags_repo_reservations SET ready=?" + pendingRepo
-	retryRepo         = "UPDATE ags_repo_reservations SET creation_op=?" + pendingRepo
+	retryRepo         = "UPDATE ags_repo_reservations SET creation_op=?,default_branch=?" + pendingRepo
 	ownerSpace        = "SELECT user_id,enabled,fs_generation FROM ags_owner_spaces WHERE tenant_id=? AND fs_id=? AND space_id=?"
 	lockOwner         = ownerSpace + " FOR UPDATE"
 	insertOwner       = "INSERT INTO ags_owner_spaces (tenant_id,fs_id,space_id,fs_generation,user_id,enabled) VALUES (?,?,?,?,?,?)"
@@ -89,9 +89,9 @@ func keys(e ast.ExprNode) ([]string, bool) {
 
 func updateOffset(q string) int {
 	switch q {
-	case advance:
+	case advance, retryRepo:
 		return 2
-	case moveMarker, incrementSequence, finishRepo, retryRepo:
+	case moveMarker, incrementSequence, finishRepo:
 		return 1
 	}
 	return 0

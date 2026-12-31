@@ -118,7 +118,7 @@ func TestRESTRejectedBeforeAdmission(t *testing.T) {
 		{"POST", base + "/issues", 501},
 		{"GET", base + "/issues/1", 501},
 		{"GET", base + "/git/refs/tags/main", 501},
-		{"POST", "/api/v3/user/repos", 501},
+		{"POST", "/api/v3/user/repos", 403},
 	} {
 		s, w, a, start := setup(t, func(context.Context, *Operation) error { panic("unexpected dispatch") })
 		s.authority = smartAuthority{a}
@@ -129,5 +129,40 @@ func TestRESTRejectedBeforeAdmission(t *testing.T) {
 		if got := (<-w.out).GetRejected().GetHttpStatus(); got != tc.status || a.admitted.Load() != 0 {
 			t.Error(tc, got, a.admitted.Load())
 		}
+	}
+}
+
+func TestRepoCreationPreflight(t *testing.T) {
+	for _, bad := range []string{"read", "write", "create", "readonly", "intent", "identity"} {
+		t.Run(bad, func(t *testing.T) {
+			s, w, a, st := setup(t, func(context.Context, *Operation) error { panic("dispatch") })
+			s.authority = smartAuthority{a}
+			st.HttpRequest = &pb.HttpRequestMeta{Method: "POST", Path: "/api/v3/user/repos"}
+			st.Principal = &pb.VerifiedPrincipal{SubjectType: "credential_lineage", SubjectId: "iam:actor", Space: "gs1", AllowedActions: []string{"read", "write", "create"}}
+			if err := CheckRepoCreate(st); err != nil {
+				t.Fatal(err)
+			}
+			switch bad {
+			case "readonly":
+				st.Principal.WorkspaceReadOnly = true
+			case "intent":
+				st.PushIntent = &pb.FrozenPushIntent{}
+			case "identity":
+				st.Principal.SubjectId = "malformed"
+			default:
+				st.Principal.AllowedActions = nil
+				for _, action := range []string{"read", "write", "create"} {
+					if action != bad {
+						st.Principal.AllowedActions = append(st.Principal.AllowedActions, action)
+					}
+				}
+			}
+			if err := s.Handle(w); err != nil {
+				t.Fatal(err)
+			}
+			if got := (<-w.out).GetRejected().GetHttpStatus(); got != 403 || a.admitted.Load() != 0 {
+				t.Fatal(got, a.admitted.Load())
+			}
+		})
 	}
 }
