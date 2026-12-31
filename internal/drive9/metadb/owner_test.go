@@ -43,7 +43,7 @@ func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) 
 		return &row{data: []driver.Value{int64(1)}}, nil
 	case pullByNumber, pullByState, pullList, pullByPair:
 		p := d.pr
-		r := &row{done: p.Number == 0, data: []driver.Value{p.Number, p.State, p.Merged, p.Title, p.Body, p.Head.Ref, p.Base.Ref, p.Head.SHA, p.Base.SHA, p.MergeSHA, p.pending, p.merge, p.head, p.base}}
+		r := &row{done: p.Number == 0 || q == pullByPair && p.State != "open", data: []driver.Value{p.Number, p.State, p.Merged, p.Title, p.Body, p.Head.Ref, p.Base.Ref, p.Head.SHA, p.Base.SHA, p.MergeSHA, p.pending, p.merge, p.head, p.base}}
 		if f.fail == "collision" && q == pullByPair {
 			return &collisionRows{r, 8}, nil
 		}

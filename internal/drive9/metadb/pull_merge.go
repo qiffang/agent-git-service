@@ -96,7 +96,7 @@ func (p pull) update() receive.Update {
 func (t *pullRequest) merge(ctx context.Context, op *gateway.Operation, p pull, in mergeInput) (int, any, error) {
 	live := p
 	if err := live.refresh(ctx, t.repo, false); err != nil {
-		if errors.Is(err, plumbing.ErrReferenceNotFound) || errors.Is(err, plumbing.ErrObjectNotFound) {
+		if errors.Is(err, plumbing.ErrReferenceNotFound) || errors.Is(err, plumbing.ErrObjectNotFound) || errors.Is(err, plumbing.ErrInvalidType) {
 			return 405, nil, nil
 		}
 		return 503, nil, nil

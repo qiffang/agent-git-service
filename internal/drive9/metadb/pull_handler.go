@@ -136,13 +136,11 @@ func (t *pullRequest) handle(ctx context.Context, op *gateway.Operation) (int, a
 		if err != nil {
 			return 503, nil, nil
 		}
-		if h.Method == "PUT" {
+		if h.Method == "PUT" && old == t.st.OpId {
 			if p.Merged {
 				return mergeResponse(p)
 			}
-			if old == t.st.OpId {
-				return 405, nil, nil
-			}
+			return 405, nil, nil
 		}
 	}
 	if h.Method == "PUT" {

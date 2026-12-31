@@ -41,8 +41,12 @@ func (w *pullWire) object(typ plumbing.ObjectType, data string) string {
 func (w *pullWire) QueryOperationResult(_ context.Context, r *pb.QueryOperationResultRequest, _ ...grpc.CallOption) (*pb.QueryOperationResultResponse, error) {
 	w.calls = append(w.calls, r.OpId)
 	out := &pb.QueryOperationResultResponse{Outcome: pb.OperationOutcome_OPERATION_OUTCOME_UNKNOWN}
-	if r.OpId == "old" && w.mode == "retry" {
+	if r.OpId == "old" && (w.mode == "retry" || strings.HasSuffix(w.mode, "-aborted")) {
 		out.Outcome = pb.OperationOutcome_OPERATION_OUTCOME_ABORTED
+	}
+	if r.OpId == "old" && strings.HasSuffix(w.mode, "-committed") || r.OpId == "op" && w.mode == "same-committed" {
+		out.Outcome = pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED
+		out.RefStatuses = []*pb.RefPublishStatus{{RefName: "refs/heads/main", Ok: true, CommittedOid: strings.Repeat("c", 40)}}
 	}
 	return out, nil
 }
@@ -114,6 +118,26 @@ func TestPullStream(t *testing.T) {
 		want                     int32
 		pubs                     int
 	}{
+		{"list-query", "GET", "", "", 422, 0},
+		{"disabled", "GET", "", "", 403, 0},
+		{"archived", "GET", "", "", 200, 0},
+		{"deleted-topic", "GET", "/1", "", 200, 0},
+		{"closed-detail", "GET", "/1", "", 200, 0},
+		{"detail-committed", "GET", "/1", "", 200, 0},
+		{"detail-aborted", "GET", "/1", "", 200, 0},
+		{"detail-unknown", "GET", "/1", "", 503, 0},
+		{"create-committed", "POST", "", create, 201, 0},
+		{"create-aborted", "POST", "", create, 422, 0},
+		{"create-unknown", "POST", "", create, 503, 0},
+		{"same-committed", "PUT", "/1/merge", "", 200, 0},
+		{"merge-committed", "PUT", "/1/merge", "", 405, 0},
+		{"closed", "PUT", "/1/merge", "", 405, 0},
+		{"signature", "PUT", "/1/merge", "", 405, 0},
+		{"same", "PUT", "/1/merge", "", 405, 0},
+		{"noncommit", "PUT", "/1/merge", "", 405, 0},
+		{"conflict", "PUT", "/1/merge", "", 405, 0},
+		{"invalid", "PUT", "/1/merge", "{", 400, 0},
+		{"unsupported", "PUT", "/1/merge", `{"sha":1}`, 422, 0},
 		{"list", "GET", "", "", 200, 0}, {"denied", "GET", "", "", 404, 0}, {"pending", "GET", "", "", 503, 0}, {"detail", "GET", "/1", "", 200, 0}, {"missing", "GET", "/1", "", 404, 0},
 		{"create", "POST", "", create, 201, 0}, {"duplicate", "POST", "", create, 422, 0}, {"cross", "POST", "", strings.Replace(create, "topic", "other:topic", 1), 422, 0}, {"readonly", "POST", "", create, 403, 0}, {"archived", "POST", "", create, 403, 0},
 		{"ok", "PUT", "/1/merge", "", 200, 1}, {"cas", "PUT", "/1/merge", "{}", 405, 1}, {"retry", "PUT", "/1/merge", "", 503, 1}, {"unknown", "PUT", "/1/merge", "", 503, 0}, {"wrong", "PUT", "/1/merge", `{"sha":"` + strings.Repeat("a", 40) + `"}`, 409, 0},
@@ -127,6 +151,9 @@ func TestPullStream(t *testing.T) {
 			st.Limits.MaxInflightOps = 1
 			st.Limits.MaxPushBytes = 1 << 20
 			st.HttpRequest = &pb.HttpRequestMeta{Method: tc.method, Path: "/api/v3/repos/gs1/demo/pulls" + tc.path, HasBody: tc.body != "", ContentLength: int64(len(tc.body))}
+			if tc.mode == "list-query" {
+				st.HttpRequest.RawQuery = "before=0"
+			}
 			w := &pullWire{discoveryStream: signedStream(t, st, key, false), files: map[string][]byte{"HEAD": []byte("ref: refs/heads/main\n")}, handles: map[uint64]string{}, mode: tc.mode}
 			w.requestBody = tc.body
 			if tc.mode == "readonly" {
@@ -142,8 +169,29 @@ func TestPullStream(t *testing.T) {
 			w.files["refs/heads/topic"] = []byte(head + "\n")
 			if tc.mode != "missing" && tc.mode != "create" {
 				p := pull{Number: 1, State: "open", Title: "test", Head: pullRef{"topic", head}, Base: pullRef{"main", base}}
-				if tc.mode == "pending" || tc.mode == "retry" || tc.mode == "unknown" {
+				switch tc.mode {
+				case "deleted-topic":
+					delete(w.files, "refs/heads/topic")
+				case "closed-detail", "closed":
+					p.State = "closed"
+					w.files["refs/heads/topic"] = w.files["refs/heads/main"]
+				case "same":
+					w.files["refs/heads/topic"] = w.files["refs/heads/main"]
+				case "noncommit":
+					w.files["refs/heads/topic"] = []byte(tree + "\n")
+				case "conflict":
+					for _, ref := range []string{"main", "topic"} {
+						blob := w.object(plumbing.BlobObject, ref)
+						hash := plumbing.NewHash(blob)
+						tr := w.object(plumbing.TreeObject, "100644 a\x00"+string(hash[:]))
+						w.files["refs/heads/"+ref] = []byte(w.object(plumbing.CommitObject, "tree "+tr+"\nparent "+base+"\n\n"+ref) + "\n")
+					}
+				}
+				if strings.HasSuffix(tc.mode, "-committed") || strings.HasSuffix(tc.mode, "-aborted") || strings.HasSuffix(tc.mode, "-unknown") || tc.mode == "pending" || tc.mode == "retry" || tc.mode == "unknown" {
 					p.pending, p.merge, p.head, p.base = "old", strings.Repeat("c", 40), head, base
+				}
+				if tc.mode == "same-committed" {
+					p.pending = "op"
 				}
 				f.owner.pr = p
 			}
@@ -170,11 +218,23 @@ func TestPullStream(t *testing.T) {
 				t.Fatal(w.bind)
 			}
 			switch tc.mode {
+			case "same-committed":
+				if strings.Join(w.calls, ",") != "op" || f.owner.pr.pending != "" {
+					t.Fatal(w.calls, f.owner.pr)
+				}
 			case "retry":
 				if strings.Join(w.calls, ",") != "old,op" || f.owner.pr.pending != "op" {
 					t.Fatal(w.calls, f.owner.pr)
 				}
-			case "unknown":
+			case "detail-committed", "detail-aborted", "merge-committed", "create-committed", "create-aborted":
+				if strings.Join(w.calls, ",") != "old" || f.owner.pr.pending != "" {
+					t.Fatal(w.calls, f.owner.pr)
+				}
+			case "deleted-topic", "closed-detail":
+				if !strings.Contains(string(w.body), head) {
+					t.Fatal(string(w.body))
+				}
+			case "unknown", "create-unknown", "detail-unknown":
 				if strings.Join(w.calls, ",") != "old" || f.owner.pr.pending != "old" {
 					t.Fatal(w.calls, f.owner.pr)
 				}
@@ -183,7 +243,7 @@ func TestPullStream(t *testing.T) {
 					t.Fatal(w.calls)
 				}
 			}
-			if f.owner.pr.Merged != (tc.mode == "ok") || tc.mode == "cas" && f.owner.pr.pending != "" {
+			if f.owner.pr.Merged != (tc.mode == "ok" || tc.mode == "same-committed" || tc.mode == "detail-committed" || tc.mode == "merge-committed") || tc.mode == "cas" && f.owner.pr.pending != "" {
 				t.Fatal(f.owner.pr)
 			}
 		})
