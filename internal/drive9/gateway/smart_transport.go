@@ -25,7 +25,7 @@ func (a smartAuthority) Admit(ctx context.Context, st *pb.SessionStart) (uint64,
 			if err := CheckRepoCreate(st); err != nil {
 				return 0, err
 			}
-		} else if _, err := RESTRead(st); err != nil {
+		} else if _, err := RESTSession(st); err != nil {
 			return 0, err
 		}
 		return a.Authority.Admit(ctx, st)

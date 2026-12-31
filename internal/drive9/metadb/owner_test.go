@@ -16,6 +16,7 @@ import (
 )
 
 type ownerRows struct {
+	result                              string
 	businessBranch                      string
 	pin                                 int64
 	ownerMapping                        int64
@@ -34,6 +35,16 @@ type ownerRows struct {
 func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) {
 	d := &f.ownerTx
 	switch q {
+	case lockChange:
+		return &row{done: true}, nil
+	case lockProtection:
+		return &row{data: []driver.Value{int64(10)}, done: f.fail == "missing protection"}, nil
+	case lockDue:
+		return &row{data: []driver.Value{d.result != "", int64(1)}}, nil
+	case lockPolicyJob:
+		return &row{data: []driver.Value{d.result, int64(0), int64(3)}}, nil
+	case firstDue:
+		return &row{data: []driver.Value{int64(2)}, done: d.result != "pending"}, nil
 	case listRepos, scopedRepo:
 		if a[2].Value != int64(9) || q == scopedRepo && a[3].Value != "demo" {
 			f.t.Fatal("unexpected repository scope")
@@ -106,6 +117,25 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 	d := &f.ownerTx
 	if f.fail == q {
 		return nil, io.EOF
+	}
+	switch q {
+	case setDue:
+		return driver.RowsAffected(1), nil
+	case updatePolicyJob:
+		d.result = a[0].Value.(string)
+		return driver.RowsAffected(1), nil
+	}
+	if f.locks == 16 {
+		switch q {
+		case advance:
+			d.epoch = a[0].Value.(int64)
+		case putPending:
+			d.result = "pending"
+		case advanceSession, replaceProtection, deleteProtection, record:
+		default:
+			f.t.Fatal(q)
+		}
+		return driver.RowsAffected(1), nil
 	}
 	if f.locks != 1 {
 		f.t.Fatal("write without gate")

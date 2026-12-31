@@ -201,7 +201,7 @@ func (op *Operation) AdvanceOwnPolicyEpoch(from, to uint64) bool {
 	}
 	h := op.start.HttpRequest
 	r, err := ParseREST(h.Method, h.Path)
-	if err != nil || (r.Route != "PUT "+repoPath+"/branches/*/protection" && r.Route != "DELETE "+repoPath+"/branches/*/protection") {
+	if err != nil || !r.ProtectionWrite() {
 		return false
 	}
 	return op.epoch.CompareAndSwap(from, to)

@@ -44,7 +44,7 @@ func (p smartPolicy) check(ctx context.Context, s *pb.SessionStart, uid int64, e
 	if gateway.RepoCreate(s) {
 		r, err = enrollmentRoute(s)
 	} else if err != nil {
-		rest, err = gateway.RESTRead(s)
+		rest, err = gateway.RESTSession(s)
 		r = gateway.SmartRequest{Space: s.Principal.Space, Repo: rest.Repo}
 	}
 	if err != nil || epoch == 0 || s.GetLimits().GetDeadlineUnixMs() <= time.Now().UnixMilli() {

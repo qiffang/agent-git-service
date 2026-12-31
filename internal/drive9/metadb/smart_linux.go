@@ -47,7 +47,10 @@ func (a *Authority) SmartEndpoints(t gateway.Transport, token, backend string, p
 		if gateway.RepoCreate(op.Start()) {
 			return a.createRepo(ctx, op, s, b)
 		}
-		if r, err := gateway.RESTRead(op.Start()); err == nil {
+		if r, err := gateway.RESTSession(op.Start()); err == nil {
+			if r.ProtectionWrite() {
+				return a.writeProtection(ctx, op, r, s, b)
+			}
 			return a.readREST(ctx, op, r)
 		}
 		return a.SmartHTTP(ctx, op, s, b, pool, parent, newGroup(), limits)

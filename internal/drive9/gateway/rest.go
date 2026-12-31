@@ -173,3 +173,33 @@ func ValidShortBranch(short string) bool {
 	}
 	return true
 }
+
+// RESTSession validates implemented repository routes before admission.
+func RESTSession(s *pb.SessionStart) (RESTRequest, error) {
+	h := s.GetHttpRequest()
+	if h.GetMethod() != "PUT" && h.GetMethod() != "DELETE" {
+		return RESTRead(s)
+	}
+	r, err := ParseREST(h.Method, h.Path)
+	if err != nil {
+		return RESTRequest{}, err
+	}
+	if !r.ProtectionWrite() {
+		return RESTRequest{}, ErrNotImplemented
+	}
+	p := s.GetPrincipal()
+	if p == nil || !validSpace(p.Space) || s.PushIntent != nil {
+		return RESTRequest{}, ErrDenied
+	}
+	if p.ScopedRepoName != "" && p.ScopedRepoName != r.Repo || !slices.Contains(p.AllowedActions, "read") {
+		return RESTRequest{}, ErrNotFound
+	}
+	if p.WorkspaceReadOnly || !slices.Contains(p.AllowedActions, "write") {
+		return RESTRequest{}, ErrDenied
+	}
+	return r, nil
+}
+
+func (r RESTRequest) ProtectionWrite() bool {
+	return r.Route == "PUT "+repoPath+"/branches/*/protection" || r.Route == "DELETE "+repoPath+"/branches/*/protection"
+}
