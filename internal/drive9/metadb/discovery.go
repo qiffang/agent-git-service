@@ -106,13 +106,16 @@ func (d *discovery) gated(ctx context.Context, fn func(context.Context, *sql.Tx)
 }
 
 func (d *discovery) lookup(ctx context.Context, tx *sql.Tx) error {
+	return d.current.load(ctx, tx, d.k, d.route, d.start.Scope.FsGeneration)
+}
+
+func (r *reservation) load(ctx context.Context, tx *sql.Tx, k scope, route gateway.SmartRequest, generation int64) error {
 	var gen int64
-	r := &d.current
-	if e := tx.QueryRowContext(ctx, lookupRepo, d.k.tenant, d.k.fs, d.route.Space, d.route.Repo).Scan(&r.id, &r.op, &r.ready, &gen); e != nil {
+	if e := tx.QueryRowContext(ctx, lookupRepo, k.tenant, k.fs, route.Space, route.Repo).Scan(&r.id, &r.op, &r.ready, &gen); e != nil {
 		return e
 	}
 	op, e := gateway.CreationID(strings.TrimPrefix(r.op, "create:"))
-	if gen != d.start.Scope.FsGeneration || r.id < 1 || e != nil || op != r.op {
+	if gen != generation || r.id < 1 || e != nil || op != r.op {
 		return errState
 	}
 	return nil

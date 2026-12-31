@@ -393,7 +393,20 @@ the current Space binding. Enrollment grants no repository or branch
 permission by itself. The separate action policy runs after identity
 enrollment and may reject the action without removing the identity.
 Drive9 remains responsible for current credential and workspace status.
-No production enrollment policy or API listener is enabled here.
+Store.SmartAuthority enables enrollment and repository checks for Smart
+HTTP. It does not start a listener. Before admission Drive9 must verify
+the credential, workspace state and scopes, reject pending revocations
+and coordinate subsequent changes through both epochs and stream cancellation.
+AGS makes no cross-service query while holding its gate lock.
+
+On admission and each subsequent check, validate the request deadline,
+canonical route and action scope. Require nonempty frozen refs only on
+receive-pack POST. Check the local permission shard, personal user and
+enabled space owner. Only owner push discovery with create permission
+may proceed with an absent or pending reservation. An orphan reservation
+blocks enrollment. For a ready repository, require at least read for
+upload-pack and write for receive-pack, including discovery. Archived
+repositories allow reads only. Disabled repositories deny both.
 
 ### Smart HTTP CGI bridge
 
@@ -448,10 +461,8 @@ the default branch. Only Maintain or Admin may replace existing tags.
 Branch admin exemptions cover restrictions, PR and status gates only.
 Deletion needs explicit protected-branch permission and restrictions but
 has no target commit to verify. All matching active rulesets intersect,
-including for admins. SmartEndpoints requires Store.WithPushPolicy with the same Store.
-The supplied base Policy still checks membership, credential validity,
-pending denials and permitted actions. First enrollment also requires
-OwnerPolicy. Read the subject, user, ready reservation and repository in
+including for admins. SmartEndpoints requires both policies from the same
+Store.SmartAuthority. Custom base policies cannot start this endpoint. Read the subject, user, ready reservation and repository in
 the gated workspace. Resolve team and organization roles only for the
 owning organization. Compare exact branch names and all active rulesets.
 Ruleset patterns match full refs with * and ? confined to a component and

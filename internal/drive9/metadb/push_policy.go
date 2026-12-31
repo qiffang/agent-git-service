@@ -13,7 +13,7 @@ import (
 	"github.com/ngaut/agent-git-service/internal/drive9/receive"
 )
 
-// The caller still supplies membership, credential and pending-denial checks.
+// The base policy checks membership and permitted actions.
 // Only Authority exposes the decision after checking the binding on both sides.
 type pushPolicy struct {
 	Policy
@@ -88,30 +88,50 @@ func (p pushPolicy) AuthorizeRefs(ctx context.Context, s *pb.SessionStart, epoch
 }
 
 func (p policyRead) loadActor(ctx context.Context, sub gateway.Subject, r gateway.SmartRequest, gen int64) (a actor, f pushFacts, err error) {
-	var uid, owner, rid, generation int64
-	var name, full, kind, login, op string
+	var uid int64
 	if err = p.row(ctx, mapping, sub.Type, sub.ID, gen).Scan(&uid); err != nil {
 		return
 	}
 	if uid <= 0 {
 		return a, f, errState
 	}
-	if err = p.row(ctx, userQuery, uid).Scan(&kind, &a.login); err != nil {
+	if a.login, err = p.actorLogin(ctx, uid); err != nil {
 		return
 	}
-	if kind != "User" || !validLogin(a.login) {
+	var repo reservation
+	if err = repo.load(ctx, p.tx, p.k, r, gen); err != nil {
+		return
+	}
+	if repo.id != p.repo || !repo.ready {
 		return a, f, errState
 	}
-	if err = p.row(ctx, lookupRepo, r.Space, r.Repo).Scan(&rid, &op, &f.ready, &generation); err != nil {
+	return p.repositoryActor(ctx, uid, a.login, r.Repo)
+}
+
+func (p policyRead) actorLogin(ctx context.Context, uid int64) (string, error) {
+	var kind, login string
+	err := p.row(ctx, userQuery, uid).Scan(&kind, &login)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errState
+	}
+	if err != nil {
+		return "", err
+	}
+	if kind != "User" || !validLogin(login) {
+		return "", errState
+	}
+	return login, nil
+}
+
+func (p policyRead) repositoryActor(ctx context.Context, uid int64, actorLogin, repoName string) (a actor, f pushFacts, err error) {
+	a.login = actorLogin
+	f.ready = true
+	var owner int64
+	var name, full, kind, login string
+	if err = p.row(ctx, repoQuery, p.repo).Scan(&owner, &name, &full, &f.defaultBranch, &f.archived, &f.disabled); err != nil {
 		return
 	}
-	if rid != p.repo || generation != gen || !f.ready {
-		return a, f, errState
-	}
-	if err = p.row(ctx, repoQuery, rid).Scan(&owner, &name, &full, &f.defaultBranch, &f.archived, &f.disabled); err != nil {
-		return
-	}
-	if owner <= 0 || name != r.Repo {
+	if owner <= 0 || name != repoName {
 		return a, f, errState
 	}
 	if f.defaultBranch, err = defaultShort(f.defaultBranch); err != nil {

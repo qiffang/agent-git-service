@@ -443,21 +443,6 @@ func TestTiDBLatestStatusPlans(t *testing.T) {
 	}
 }
 
-type firstOwnerPolicy struct{}
-
-func (firstOwnerPolicy) AuthorizeEnrollment(_ context.Context, _ *pb.SessionStart, r gateway.SmartRequest, epoch uint64) error {
-	if r.Space != "gs1" || r.Repo != "demo" || epoch != 1 {
-		return gateway.ErrDenied
-	}
-	return nil
-}
-func (firstOwnerPolicy) Authorize(_ context.Context, _ *pb.SessionStart, id int64, epoch uint64) error {
-	if epoch != 1 || id != 1 {
-		return gateway.ErrDenied
-	}
-	return nil
-}
-
 func TestTiDBOwner(t *testing.T) {
 	dsn := os.Getenv("DRIVE9_AGS_ISOLATED_TEST_DSN")
 	if dsn == "" {
@@ -473,7 +458,7 @@ func TestTiDBOwner(t *testing.T) {
 			t.Fatal(e)
 		}
 		defer s.Close()
-		a, e := s.WithPolicy(firstOwnerPolicy{})
+		a, e := s.SmartAuthority()
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -538,6 +523,11 @@ func TestTiDBOwner(t *testing.T) {
 	if !first.creating || second.creating || first.current != second.current || first.current.id != 1 || first.current.ready {
 		t.Fatal(first.current, second.current)
 	}
+	for i, a := range replicas {
+		if e := a.Check(ctx, starts[i], 1); e != nil {
+			t.Fatal(e)
+		}
+	}
 	if e := second.transition(ctx, false); e != nil {
 		t.Fatal(e)
 	}
@@ -546,6 +536,11 @@ func TestTiDBOwner(t *testing.T) {
 	}
 	if e := second.transition(ctx, true); e != nil {
 		t.Fatal(e)
+	}
+	for i, a := range replicas {
+		if e := a.Check(ctx, starts[i], 1); e != nil {
+			t.Fatal(e)
+		}
 	}
 	for _, fs := range []string{"ws", "other"} {
 		e := replicas[0].run(ctx, scope{tenant, fs}, func(ctx context.Context, tx *sql.Tx) error {

@@ -157,8 +157,8 @@ func (s *Store) Bump(ctx context.Context, b *pb.CoordinateAuthEpochRequest) (*pb
 
 func shardFor(op string) uint32 { h := fnv.New32a(); h.Write([]byte(op)); return h.Sum32() % 16 }
 
-// Policy must recheck the current membership, credential, pending denials and
-// action. It runs without holding a transaction or a gate lock.
+// Policy rechecks membership and actions against the pinned Drive9 grant.
+// The caller holds no transaction or gate lock during this check.
 type Policy interface {
 	Authorize(context.Context, *pb.SessionStart, int64, uint64) error
 }

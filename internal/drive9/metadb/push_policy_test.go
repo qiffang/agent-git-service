@@ -25,6 +25,18 @@ func (f *fake) policyRows(q string, args []driver.NamedValue) (driver.Rows, erro
 	org := strings.HasPrefix(tc, "org")
 	switch q {
 	case userQuery:
+		if tc == "user case" {
+			return result("user", "owner-gs1")
+		}
+		if tc == "invalid login" {
+			return result("User", "bad/login")
+		}
+		if tc == "org missing owner" && args[2].Value == int64(8) {
+			return result()
+		}
+		if tc == "organization actor" {
+			return result("Organization", "group")
+		}
 		if tc == "missing user" {
 			return result()
 		}
@@ -36,10 +48,16 @@ func (f *fake) policyRows(q string, args []driver.NamedValue) (driver.Rows, erro
 		}
 		return result("User", "owner-gs1")
 	case repoQuery:
+		if tc == "repo case" {
+			return result(int64(9), "Demo", "owner-gs1/Demo", "main", false, false)
+		}
+		if tc == "bad full" {
+			return result(int64(9), "demo", "other/demo", "main", false, false)
+		}
 		if tc == "missing repo" {
 			return result()
 		}
-		if org || tc == "collab" || tc == "personal" {
+		if org || tc == "collab" || tc == "personal" || tc == "reader" || tc == "triage" {
 			return result(int64(8), "demo", "group/demo", "main", false, false)
 		}
 		def := "refs/heads/main"
@@ -59,6 +77,15 @@ func (f *fake) policyRows(q string, args []driver.NamedValue) (driver.Rows, erro
 		}
 		return result()
 	case collabQuery:
+		if tc == "bad grant" {
+			return result("unknown")
+		}
+		if tc == "reader" {
+			return result("read")
+		}
+		if tc == "triage" {
+			return result("triage")
+		}
 		if tc == "collab" {
 			return result("write")
 		}
@@ -69,6 +96,9 @@ func (f *fake) policyRows(q string, args []driver.NamedValue) (driver.Rows, erro
 		}
 		return result(int64(7))
 	case teamQuery:
+		if tc == "org dangling" {
+			return result()
+		}
 		if tc == "org unrelated" {
 			return result(int64(3), "dev")
 		}
