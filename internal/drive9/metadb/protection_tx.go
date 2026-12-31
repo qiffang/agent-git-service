@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"math"
+	"strings"
 	"time"
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
@@ -112,7 +113,7 @@ func (s *Store) commitProtection(ctx context.Context, st *pb.SessionStart, epoch
 			return err
 		}
 		next := v.epoch + 1
-		if err = exactlyOne(tx.ExecContext(ctx, advanceSession, next, k.tenant, k.fs, st.SessionId, gen, v.epoch, st.OpId)); err != nil {
+		if err = exactlyOne(tx.ExecContext(ctx, advanceSession, next, k.tenant, k.fs, strings.ToLower(st.SessionId), gen, v.epoch, st.OpId)); err != nil {
 			return err
 		}
 		if err = q.replacePolicy(ctx, branch, row); err != nil {

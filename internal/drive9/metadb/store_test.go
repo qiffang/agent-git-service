@@ -102,6 +102,9 @@ func (s *stmt) ExecContext(_ context.Context, args []driver.NamedValue) (driver.
 	}
 	switch s.q {
 	case putPending, advanceSession, putProtection, replaceProtection, deleteProtection, setDue, seedWake:
+		if s.q == advanceSession && args[3].Value != strings.Repeat("a", 64) {
+			f.t.Error("noncanonical session ID")
+		}
 		if f.locks != 16 {
 			f.t.Error("policy before gates")
 		}
@@ -167,6 +170,8 @@ func (s *stmt) QueryContext(_ context.Context, args []driver.NamedValue) (driver
 	}
 	r := &row{}
 	switch s.q {
+	case dueWake:
+		r.data = []driver.Value{"t", "ws"}
 	case lockChange:
 		r.data = []driver.Value{7, false, 3, false}
 		r.done = f.fail != "conflict"
@@ -434,7 +439,7 @@ func TestOpenSettings(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close()
-	if s.db.Stats().MaxOpenConnections != 64 {
+	if s.db.Stats().MaxOpenConnections != 64 || s.scheduler.Stats().MaxOpenConnections != 2 || cap(s.wakeCh) != 1 {
 		t.Fatal("pool limit")
 	}
 	if _, e := s.WithPolicy(nil); e == nil {

@@ -3,6 +3,7 @@ package metadb
 import (
 	"errors"
 	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
+	"strings"
 	"testing"
 )
 
@@ -15,7 +16,9 @@ func TestCommitProtection(t *testing.T) {
 				p = nil
 			}
 			target := readTarget{1, 1, "gs1", "demo"}
-			err := s.commitProtection(t.Context(), ownerStart(), 7, target, "main", p)
+			st := ownerStart()
+			st.SessionId = strings.Repeat("A", 64)
+			err := s.commitProtection(t.Context(), st, 7, target, "main", p)
 			switch failure {
 			case "absent", "replace", "delete":
 				if err != nil || f.commits != 1 || f.updates != 16 || f.records != 1 {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/hex"
 	"errors"
 	"hash/fnv"
@@ -20,12 +19,15 @@ import (
 
 var errState = errors.New("inconsistent Drive9 metadata")
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db, scheduler *sql.DB
+	wakeCh        chan struct{}
+}
 
-func scopedConnector(dsn string) (driver.Connector, error) {
+func scopedConnector(dsn string) (connector, error) {
 	cfg, e := mysql.ParseDSN(dsn)
 	if e != nil || cfg.DBName == "" || cfg.MultiStatements || cfg.InterpolateParams {
-		return nil, errState
+		return connector{}, errState
 	}
 	if cfg.Params == nil {
 		cfg.Params = map[string]string{}
@@ -35,7 +37,7 @@ func scopedConnector(dsn string) (driver.Connector, error) {
 	cfg.Params["tidb_txn_mode"] = "'pessimistic'"
 	base, e := mysql.NewConnector(cfg)
 	if e != nil {
-		return nil, e
+		return connector{}, e
 	}
 	return connector{base}, nil
 }
@@ -48,10 +50,18 @@ func Open(dsn string) (*Store, error) {
 	db := sql.OpenDB(c)
 	db.SetMaxOpenConns(64)
 	db.SetMaxIdleConns(8)
-	return &Store{db}, nil
+	scheduler := sql.OpenDB(wakeConnector{c.base})
+	scheduler.SetMaxOpenConns(2)
+	scheduler.SetMaxIdleConns(1)
+	return &Store{db: db, scheduler: scheduler, wakeCh: make(chan struct{}, 1)}, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	if s.scheduler == nil {
+		return s.db.Close()
+	}
+	return errors.Join(s.scheduler.Close(), s.db.Close())
+}
 
 func (s *Store) run(ctx context.Context, k scope, fn func(context.Context, *sql.Tx) error) error {
 	if len(k.tenant) > 255 || len(k.fs) > 255 {
