@@ -100,6 +100,53 @@ func TestBoundRESTRead(t *testing.T) {
 			t.Error(tc, string(body), err, e)
 		}
 	}
+	h := &pb.HttpRequestMeta{Method: "GET", Path: "/api/v3/repos/gs1/demo/branches", PublicBaseUrl: "https://host/git/gs1"}
+	s.HttpRequest = h
+	if _, err = gateway.RESTRead(s); err != nil {
+		t.Fatal(err)
+	}
+	target := readTarget{id: 10, space: "gs1", name: "demo", owner: 9}
+	for _, tc := range []struct{ fail, query, want string }{
+		{"signature", "", `[{"commit":{"sha":"` + sha + `"},"name":"topic","protected":true}]`},
+		{"", "page=2&per_page=1", "[]"},
+		{branchQuery, "", ""},
+		{"disabled", "", ""},
+	} {
+		f.fail = tc.fail
+		h.RawQuery = tc.query
+		v, e := a.listBranches(t.Context(), scope{"t", "ws"}, target, h, session)
+		if tc.want == "" {
+			if e == nil || v != nil {
+				t.Fatal(tc, v, e)
+			}
+			continue
+		}
+		data, enc := json.Marshal(v)
+		if e != nil || enc != nil || string(data) != tc.want {
+			t.Error(tc, string(data), e, enc)
+		}
+	}
+	if err = session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = session.ListBranches(t.Context()); !errors.Is(err, gitstore.ErrSession) {
+		t.Fatal(err)
+	}
+}
+
+func TestBranchPage(t *testing.T) {
+	rows := []gitstore.BranchInfo{{Name: "z"}, {Name: "a"}, {Name: "b"}}
+	if page := branchPage(rows, "page=2&per_page=1"); len(page) != 1 || page[0].Name != "b" {
+		t.Fatal(page)
+	}
+	if len(branchPage(rows, "page=9223372036854775807")) != 0 {
+		t.Fatal("page overflow")
+	}
+	rows = make([]gitstore.BranchInfo, 101)
+	if len(branchPage(rows, "")) != 30 || len(branchPage(rows, "per_page=101")) != 100 {
+		t.Fatal("page bounds")
+	}
+
 }
 
 func TestRESTTargetRefusals(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -99,7 +100,12 @@ func (a *Authority) readREST(ctx context.Context, op *gateway.Operation, r gatew
 	if err != nil {
 		return op.RespondREST(gateway.RESTStatus(err), nil)
 	}
-	value, err := a.readBound(ctx, k, target, r, s.HttpRequest.PublicBaseUrl, repo)
+	var value any
+	if strings.HasSuffix(r.Route, "/branches") {
+		value, err = a.listBranches(ctx, k, target, s.HttpRequest, repo)
+	} else {
+		value, err = a.readBound(ctx, k, target, r, s.HttpRequest.PublicBaseUrl, repo)
+	}
 	if closeErr := repo.Close(); closeErr != nil {
 		return closeErr
 	}
@@ -138,7 +144,7 @@ func (a *Authority) readBound(ctx context.Context, k scope, t readTarget, r gate
 		return nil, err
 	}
 	if strings.HasSuffix(r.Route, "/branches/*") {
-		return map[string]any{"name": r.Branch, "commit": map[string]string{"sha": sha}, "protected": protected}, nil
+		return branchJSON(r.Branch, sha, protected), nil
 	}
 	return map[string]any{"ref": "refs/heads/" + r.Branch, "object": map[string]string{"type": "commit", "sha": sha}}, nil
 }
@@ -169,4 +175,54 @@ func policyJSON(raw string) json.RawMessage {
 		return nil
 	}
 	return json.RawMessage(raw)
+}
+
+func branchJSON(name, sha string, protected bool) any {
+	return map[string]any{"name": name, "commit": map[string]string{"sha": sha}, "protected": protected}
+}
+
+// Match the standalone REST pagination defaults without multiplying untrusted page numbers first.
+func branchPage(rows []gitstore.BranchInfo, raw string) []gitstore.BranchInfo {
+	args, _ := url.ParseQuery(raw)
+	page, _ := strconv.Atoi(args.Get("page"))
+	size, _ := strconv.Atoi(args.Get("per_page"))
+	if size < 1 {
+		size = 30
+	}
+	size = min(size, 100)
+	page = max(page, 1)
+	if page-1 > len(rows)/size {
+		return nil
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
+	rows = rows[(page-1)*size:]
+	return rows[:min(size, len(rows))]
+}
+
+func (a *Authority) listBranches(ctx context.Context, k scope, t readTarget, h *pb.HttpRequestMeta, repo *gitstore.RepoSession) (any, error) {
+	// Keep filesystem RPCs outside the metadata transaction.
+	rows, err := repo.ListBranches(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows = branchPage(rows, h.RawQuery)
+	result := make([]any, len(rows))
+	err = a.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
+		q := policyRead{tx, k, t.id}
+		if _, e := q.repoJSON(ctx, t, h.PublicBaseUrl); e != nil {
+			return e
+		}
+		for i, row := range rows {
+			b, e := q.protection(ctx, actor{}, receive.Update{Ref: "refs/heads/" + row.Name, New: zeroOID})
+			if e != nil {
+				return e
+			}
+			result[i] = branchJSON(row.Name, row.SHA, b != nil)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
 }

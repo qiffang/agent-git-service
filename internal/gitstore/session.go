@@ -82,6 +82,23 @@ func (s *RepoSession) Close() error {
 	return s.closeErr
 }
 
+func (s *RepoSession) ListBranches(ctx context.Context) ([]BranchInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing.Load() || s.store == nil {
+		return nil, ErrSession
+	}
+	b := s.store.bound
+	rows, err := s.store.ListBranches(ctx, b.name)
+	if err != nil {
+		return nil, err
+	}
+	if err = b.check(ctx, b.name, false); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
 func (s *RepoSession) HeadSHA(ctx context.Context, branch string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
