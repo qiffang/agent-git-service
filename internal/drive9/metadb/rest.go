@@ -89,6 +89,9 @@ func (t readTarget) render(base, login string, id int64, stored, full, branch st
 }
 
 func (a *Authority) readREST(ctx context.Context, op *gateway.Operation, r gateway.RESTRequest) error {
+	if r.Route == gateway.RepoList {
+		return a.listRepos(ctx, op, r)
+	}
 	s := op.Start()
 	k := scope{s.Scope.TenantId, s.Scope.FsId}
 	var target readTarget

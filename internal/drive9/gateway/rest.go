@@ -110,7 +110,9 @@ func ParseREST(method, path string) (RESTRequest, error) {
 	return RESTRequest{}, ErrNotImplemented
 }
 
-// RESTRead admits only implemented single-repository GETs.
+const RepoList = "GET /api/v3/user/repos"
+
+// RESTRead admits only implemented GETs.
 func RESTRead(s *pb.SessionStart) (RESTRequest, error) {
 	h, p := s.GetHttpRequest(), s.GetPrincipal()
 	r, err := ParseREST(h.GetMethod(), h.GetPath())
@@ -118,6 +120,18 @@ func RESTRead(s *pb.SessionStart) (RESTRequest, error) {
 		return RESTRequest{}, err
 	}
 	switch r.Route {
+	case RepoList:
+		if p == nil || !validSpace(p.Space) || s.PushIntent != nil || h.HasBody || h.ContentLength > 0 {
+			return RESTRequest{}, ErrDenied
+		}
+		if p.SubjectType != "workspace_owner" && p.ScopedRepoName == "" {
+			return RESTRequest{}, ErrNotImplemented
+		}
+		if !slices.Contains(p.AllowedActions, "read") || p.ScopedRepoName != "" && !CanonicalRepoName(p.ScopedRepoName) {
+			return RESTRequest{}, ErrDenied
+		}
+		r.Owner, r.Repo = p.Space, p.ScopedRepoName
+		return r, nil
 	case "GET " + repoPath + "/branches", "GET " + repoPath + "/branches/*/protection", "GET " + repoPath, "GET " + repoPath + "/branches/*", "GET " + repoPath + "/git/ref/heads/*", "GET " + repoPath + "/git/refs/heads/*":
 	default:
 		return RESTRequest{}, ErrNotImplemented

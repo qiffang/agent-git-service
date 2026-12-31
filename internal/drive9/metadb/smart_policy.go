@@ -27,7 +27,7 @@ func (p smartPolicy) AuthorizeEnrollment(ctx context.Context, s *pb.SessionStart
 }
 
 func (p smartPolicy) Authorize(ctx context.Context, s *pb.SessionStart, uid int64, epoch uint64) error {
-	if uid <= 0 {
+	if uid < 0 || uid == 0 && !isList(s) {
 		return gateway.ErrDenied
 	}
 	return p.check(ctx, s, uid, epoch)
@@ -64,6 +64,9 @@ func (p smartPolicy) check(ctx context.Context, s *pb.SessionStart, uid int64, e
 		}
 		if v.deleted || v.generation != s.Scope.FsGeneration || uint64(v.epoch) != epoch || s.Limits.DeadlineUnixMs <= time.Now().UnixMilli() {
 			return gateway.ErrDenied
+		}
+		if rest.Route == gateway.RepoList {
+			return q.checkList(ctx, s, uid)
 		}
 		if rest.Repo != "" {
 			if uid <= 0 {

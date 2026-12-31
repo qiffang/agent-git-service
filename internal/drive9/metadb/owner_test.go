@@ -16,6 +16,7 @@ import (
 )
 
 type ownerRows struct {
+	pin                                 int64
 	ownerMapping                        int64
 	ownerName                           string
 	delayedMapping                      bool
@@ -74,7 +75,7 @@ func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) 
 		}
 		return &row{data: []driver.Value{d.user}, done: d.user == 0}, nil
 	case pinned:
-		return &row{data: []driver.Value{d.user}, done: d.session != a[2].Value}, nil
+		return &row{data: []driver.Value{d.pin}, done: d.session != a[2].Value}, nil
 	case lookupRepo:
 		if a[2].Value != "gs1" || a[3].Value != "demo" {
 			f.t.Fatal("route")
@@ -168,10 +169,14 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 		if d.session == a[2].Value {
 			return nil, &mysql.MySQLError{Number: 1062}
 		}
+		if f.fail == "unmapped list" {
+			expected = 0
+		}
 		if a[6].Value != expected {
 			f.t.Fatal("session")
 		}
 		d.session = a[2].Value.(string)
+		d.pin = expected
 	case insertSubject:
 		if d.subjectType != "" && a[2].Value == "workspace_owner" {
 			if f.fail == "owner subject" {
@@ -345,6 +350,7 @@ func TestOwnerBindingIntegrity(t *testing.T) {
 						t.Fatal(err)
 					}
 					row.session = r.SessionId
+					row.pin = 9
 				}
 				if phase == "peer" {
 					p.peer = &row

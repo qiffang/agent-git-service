@@ -2,7 +2,12 @@ package metadb
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"net/url"
+	"strconv"
 
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
 )
 
@@ -69,4 +74,107 @@ func (q policyRead) repoPage(ctx context.Context, t readTarget, base, after stri
 		return nil, err
 	}
 	return items, nil
+}
+
+func isList(s *pb.SessionStart) bool {
+	r, err := gateway.RESTRead(s)
+	return err == nil && r.Route == gateway.RepoList
+}
+
+func (q policyRead) checkList(ctx context.Context, s *pb.SessionStart, uid int64) error {
+	owner, err := q.spaceOwner(ctx, s.Principal.Space, s.Scope.FsGeneration)
+	if uid == 0 {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err == nil {
+			return gateway.ErrDenied
+		}
+		return err
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return gateway.ErrDenied
+	}
+	if err != nil {
+		return err
+	}
+	if (s.Principal.SubjectType == "workspace_owner") != (uid == owner) {
+		return errState
+	}
+	_, err = q.actorLogin(ctx, uid)
+	return err
+}
+
+func repoCursor(raw string) (string, int, error) {
+	args, err := url.ParseQuery(raw)
+	if err != nil {
+		return "", 0, err
+	}
+	for _, key := range []string{"page", "per_page", "after"} {
+		if len(args[key]) > 1 {
+			return "", 0, errState
+		}
+	}
+	after := args.Get("after")
+	if args.Has("page") && args.Get("page") != "1" || after != "" && !gateway.CanonicalRepoName(after) {
+		return "", 0, errState
+	}
+	size := 30
+	if args.Has("per_page") {
+		size, err = strconv.Atoi(args.Get("per_page"))
+		if err != nil || size < 1 || size > 100 {
+			return "", 0, errState
+		}
+	}
+	return after, size, nil
+}
+
+func (a *Authority) listRepos(ctx context.Context, op *gateway.Operation, r gateway.RESTRequest) error {
+	s := op.Start()
+	after, size, err := repoCursor(s.HttpRequest.RawQuery)
+	if err != nil {
+		return op.RespondREST(422, nil)
+	}
+	k := scope{s.Scope.TenantId, s.Scope.FsId}
+	var page []any
+	var target readTarget
+	err = a.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
+		q := policyRead{tx: tx, k: k}
+		var e error
+		if r.Repo != "" {
+			target, e = q.readTarget(ctx, s, r)
+			return e
+		}
+		owner, e := q.spaceOwner(ctx, r.Owner, s.Scope.FsGeneration)
+		if errors.Is(e, sql.ErrNoRows) {
+			return gateway.ErrNotFound
+		}
+		if e != nil {
+			return e
+		}
+		page, e = q.repoPage(ctx, readTarget{owner: owner, space: r.Owner}, s.HttpRequest.PublicBaseUrl, after, size)
+		return e
+	})
+	if err == nil && r.Repo != "" {
+		repo, e := op.Repository(ctx, target, pb.RepoSlot_REPO_SLOT_PRIMARY)
+		if e != nil {
+			err = e
+		} else {
+			err = a.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
+				var e error
+				page, e = (policyRead{tx: tx, k: k}).repoPage(ctx, target, s.HttpRequest.PublicBaseUrl, after, size)
+				return e
+			})
+			if closeErr := repo.Close(); closeErr != nil {
+				return closeErr
+			}
+		}
+	}
+	if err != nil {
+		if gateway.RESTStatus(err) == 404 {
+			return op.RespondREST(200, []any{})
+		}
+		return op.RespondREST(gateway.RESTStatus(err), nil)
+	}
+	return op.RespondREST(200, page)
 }

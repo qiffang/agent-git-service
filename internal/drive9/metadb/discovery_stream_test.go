@@ -20,6 +20,7 @@ import (
 
 type discoveryStream struct {
 	grpc.ServerStream
+	bindError      string
 	binds          int
 	status         int32
 	body           []byte
@@ -47,6 +48,10 @@ func (w *discoveryStream) Send(frame *pb.AGSFrame) error {
 		w.binds++
 		if w.drop {
 			w.in <- nil
+			return nil
+		}
+		if w.bindError != "" {
+			w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_BindRepoResponse{BindRepoResponse: &pb.BindRepoResponse{Slot: q.Slot, ReqSeq: q.ReqSeq, ErrorCode: w.bindError}}}
 			return nil
 		}
 		w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_BindRepoResponse{BindRepoResponse: &pb.BindRepoResponse{Slot: q.Slot, ReqSeq: q.ReqSeq, WriteGeneration: 1, ReadSnapshotGen: 1, RootAttr: &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_DIR, LocalNodeId: "root"}}}}
@@ -152,6 +157,8 @@ func TestRESTSignedRead(t *testing.T) {
 		status int32
 		binds  int
 	}{
+		{"ERR_REPO_NOT_FOUND", 200, 1}, {"ERR_REPO_READ_REQUIRED", 200, 1}, {"ERR_AUTH_EPOCH_MISMATCH", 403, 1},
+		{"list key", 200, 1}, {"list lineage", 200, 1}, {"list", 200, 0}, {"list scoped", 200, 1}, {"list missing read", 403, 0}, {"list key no scope", 501, 0}, {"list cursor", 200, 1}, {"list invalid", 422, 0}, {"list empty", 200, 0},
 		{"ok", 200, 1}, {"wrong owner", 404, 0}, {"pending", 404, 0}, {"scope", 404, 0}, {"missing read", 404, 0}, {"disabled", 403, 1}, {"unsupported", 501, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -181,6 +188,34 @@ func TestRESTSignedRead(t *testing.T) {
 			st.Limits.MaxInflightOps = 1
 			st.HttpRequest = &pb.HttpRequestMeta{Method: "GET", Path: "/api/v3/repos/gs1/demo", PublicBaseUrl: "https://host/git/gs1"}
 			switch tc.name {
+			case "ERR_REPO_NOT_FOUND", "ERR_REPO_READ_REQUIRED", "ERR_AUTH_EPOCH_MISMATCH", "list key", "list lineage", "list", "list scoped", "list missing read", "list key no scope", "list cursor", "list invalid", "list empty":
+				st.HttpRequest.Path = "/api/v3/user/repos"
+				switch tc.name {
+				case "list key", "list lineage":
+					p := st.Principal
+					p.SubjectType, p.SubjectId = "credential_lineage", "iam:actor"
+					if tc.name == "list key" {
+						p.SubjectType, p.ApiKeyId, p.SubjectId = "scoped_api_key", "k", "drive9_apikey:k"
+					}
+					f.owner.user = 0
+					f.owner.login = ""
+					f.owner.subjectType, f.owner.subjectID = p.SubjectType, p.SubjectId
+				case "list":
+					st.Principal.ScopedRepoName = ""
+				case "list missing read":
+					st.Principal.AllowedActions = nil
+				case "list key no scope":
+					st.Principal.ScopedRepoName = ""
+					st.Principal.SubjectType = "scoped_api_key"
+					st.Principal.ApiKeyId = "k"
+					st.Principal.SubjectId = "drive9_apikey:k"
+				case "list cursor":
+					st.HttpRequest.RawQuery = "after=demo"
+				case "list invalid":
+					st.HttpRequest.RawQuery = "page=2"
+				case "list empty":
+					f.owner = &ownerRows{epoch: 7, next: 9}
+				}
 			case "wrong owner":
 				st.HttpRequest.Path = "/api/v3/repos/other/demo"
 			case "scope":
@@ -191,11 +226,20 @@ func TestRESTSignedRead(t *testing.T) {
 				st.HttpRequest.Path += "/issues"
 			}
 			w := signedStream(t, st, key, false)
+			if strings.HasPrefix(tc.name, "ERR_") {
+				w.bindError = tc.name
+			}
 			if err := ep.Gateway.Handle(w); err != nil || w.status != tc.status || w.binds != tc.binds {
 				t.Fatal(err, w.status, w.binds)
 			}
 			if tc.binds == 1 && (!w.finished || w.bind.Mode != pb.AccessMode_ACCESS_MODE_READ_ONLY || w.bind.RepoId != "10" || w.bind.Slot != 1) {
 				t.Fatal(w.bind, w.finished)
+			}
+			if tc.name == "ERR_REPO_READ_REQUIRED" || tc.name == "ERR_REPO_NOT_FOUND" || tc.name == "list cursor" || tc.name == "list empty" {
+				if string(w.body) != "[]" || !w.finished {
+					t.Fatal(string(w.body))
+				}
+				return
 			}
 			if tc.status == 200 && !strings.Contains(string(w.body), `"clone_url":"https://host/git/gs1/demo.git"`) {
 				t.Fatal(string(w.body))

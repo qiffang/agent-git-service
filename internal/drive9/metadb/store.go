@@ -204,6 +204,11 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 	if start.Scope.DataAuthEpoch == 0 || start.Principal.Space == "" || len(start.Principal.Space) > 255 {
 		return 0, gateway.ErrDenied
 	}
+	list := isList(start)
+	if start.GetHttpRequest().GetMethod() == "GET" && start.HttpRequest.Path == "/api/v3/user/repos" && !list {
+		_, err := gateway.RESTRead(start)
+		return 0, err
+	}
 	grant, err := (proto.MarshalOptions{Deterministic: true}).Marshal(&pb.SessionStart{Scope: start.Scope, Principal: start.Principal})
 	if err != nil {
 		return 0, gateway.ErrDenied
@@ -233,9 +238,40 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 		if v.deleted || v.generation != start.Scope.FsGeneration || !admit && epoch != expected {
 			return gateway.ErrDenied
 		}
+		var original int64
+		if !admit {
+			e = tx.QueryRowContext(ctx, pinned, k.tenant, k.fs, id, v.generation, start.OpId, v.epoch, sub.Type, sub.ID, start.Limits.DeadlineUnixMs, digest[:]).Scan(&original)
+			if errors.Is(e, sql.ErrNoRows) || e == nil && (original < 0 || original == 0 && !list) {
+				return gateway.ErrDenied
+			}
+			if e != nil {
+				return e
+			}
+			if original == 0 {
+				return (policyRead{tx: tx, k: k}).checkList(ctx, start, 0)
+			}
+		}
 		var newSubject, newOwner bool
 		var owner int64
-		if enrollmentEpoch != 0 {
+		empty := false
+		if list && admit {
+			_, e = (policyRead{tx: tx, k: k}).spaceOwner(ctx, start.Principal.Space, v.generation)
+			empty = errors.Is(e, sql.ErrNoRows)
+			if !empty && e != nil {
+				return e
+			}
+		}
+		if empty {
+			if sub.Type == "workspace_owner" {
+				e = tx.QueryRowContext(ctx, mapping, k.tenant, k.fs, sub.Type, sub.ID, v.generation).Scan(&user)
+				if e == nil {
+					return errState
+				}
+				if !errors.Is(e, sql.ErrNoRows) {
+					return e
+				}
+			}
+		} else if enrollmentEpoch != 0 {
 			if epoch != enrollmentEpoch || start.Limits.DeadlineUnixMs <= time.Now().UnixMilli() {
 				return gateway.ErrDenied
 			}
@@ -279,12 +315,10 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 			}
 		}
 		if !admit {
-			var original int64
-			e = tx.QueryRowContext(ctx, pinned, k.tenant, k.fs, id, v.generation, start.OpId, v.epoch, sub.Type, sub.ID, start.Limits.DeadlineUnixMs, digest[:]).Scan(&original)
-			if errors.Is(e, sql.ErrNoRows) || e == nil && original != user {
+			if original != user {
 				return gateway.ErrDenied
 			}
-			return e
+			return nil
 		}
 		e = exactlyOne(tx.ExecContext(ctx, claim, k.tenant, k.fs, id, v.generation, start.OpId, start.Limits.DeadlineUnixMs, user, v.epoch, sub.Type, sub.ID, digest[:]))
 		var dbErr *mysql.MySQLError
