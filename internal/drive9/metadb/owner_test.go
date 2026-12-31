@@ -16,6 +16,8 @@ import (
 )
 
 type ownerRows struct {
+	ownerMapping                        int64
+	ownerName                           string
 	delayedMapping                      bool
 	sequenceLocks                       int
 	subjectType, subjectID              string
@@ -33,6 +35,9 @@ func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) 
 	case userQuery, repoQuery, orgQuery, collabQuery, membersQuery, teamQuery, grantQuery, rulesQuery, branchQuery, statusQuery, runQuery:
 		return f.policyRows(q, a)
 	case lockUser:
+		if d.ownerMapping != 0 && a[2].Value == d.ownerMapping {
+			return &row{data: []driver.Value{"User", d.ownerName}}, nil
+		}
 		return &row{data: []driver.Value{"User", d.login}, done: d.login == "" || a[2].Value != d.user}, nil
 	case lockBusinessRepo:
 		return &row{data: []driver.Value{d.owner, "demo", d.fullName, "main", false, false}, done: d.fullName == ""}, nil
@@ -47,6 +52,9 @@ func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) 
 		}
 		return &row{data: []driver.Value{d.owner, d.enabled, 3 + d.genOffset}, done: d.owner == 0}, nil
 	case mapping:
+		if d.subjectType != "" && d.subjectType != "workspace_owner" && a[2].Value == "workspace_owner" && a[3].Value == "drive9_owner:ws" {
+			return &row{data: []driver.Value{d.ownerMapping}, done: d.ownerMapping == 0}, nil
+		}
 		// Replay the initial miss seen by the other shard before the winner committed.
 		if d.delayedMapping {
 			d.delayedMapping = false
@@ -97,6 +105,13 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 	}
 	switch q {
 	case insertUser:
+		if d.subjectType != "" && a[2].Value == d.owner {
+			d.ownerName = a[4].Value.(string)
+			break
+		}
+		if f.fail == "key user" {
+			return nil, io.EOF
+		}
 		if d.login != "" || a[2].Value != expected || a[3].Value != "User" {
 			return nil, errState
 		}
@@ -121,6 +136,9 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 			d.repo.op = a[0].Value.(string)
 		}
 	case incrementSequence:
+		if f.fail == "key sequence" && d.owner != 0 {
+			return nil, io.EOF
+		}
 		if a[3].Value == "repo" && a[4].Value == d.repoNext && a[0].Value == d.repoNext+1 {
 			d.repoNext++
 			break
@@ -136,6 +154,9 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 		d.owner = a[4].Value.(int64)
 		d.enabled = a[5].Value.(bool)
 	case claim:
+		if d.user != 0 && d.subjectType != "" {
+			expected = d.user
+		}
 		if d.session == a[2].Value {
 			return nil, &mysql.MySQLError{Number: 1062}
 		}
@@ -144,6 +165,19 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 		}
 		d.session = a[2].Value.(string)
 	case insertSubject:
+		if d.subjectType != "" && a[2].Value == "workspace_owner" {
+			if f.fail == "owner subject" {
+				return nil, io.EOF
+			}
+			if a[3].Value != "drive9_owner:ws" || a[4].Value != d.owner {
+				return nil, errState
+			}
+			d.ownerMapping = d.owner
+			break
+		}
+		if f.fail == "key subject" {
+			return nil, io.EOF
+		}
 		if d.user != 0 || a[4].Value != expected {
 			f.t.Fatal("subject reservation")
 		}
@@ -369,6 +403,74 @@ func TestKeyAdmission(t *testing.T) {
 				s.SessionId = strings.Repeat("b", 64)
 				if _, err = a.Admit(t.Context(), s); err != nil || f.owner.user != 9 || f.owner.next != 10 || f.owner.login != tc.login || f.owner.owner != 8 || f.owner.sequenceLocks != 2 || f.owner.delayedMapping {
 					t.Fatal(err, f.owner)
+				}
+			})
+		}
+	}
+}
+
+func TestFirstKeyCreation(t *testing.T) {
+	for _, kind := range []string{"scoped_api_key", "credential_lineage"} {
+		for _, tc := range []string{"new", "existing", "alias", "key sequence", "key user", claim, "key subject", "owner subject"} {
+			t.Run(kind+"/"+tc, func(t *testing.T) {
+				store, f := fixture(t, "")
+				s := ownerStart()
+				p := s.Principal
+				p.SubjectType, p.SubjectId = kind, "iam:actor"
+				if kind == "scoped_api_key" {
+					p.ApiKeyId = "k"
+					p.SubjectId = "drive9_apikey:k"
+				}
+				r, err := gateway.OwnerDiscovery(s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.AllowedActions = []string{"read", "write"}
+				if _, err := gateway.OwnerDiscovery(s); !errors.Is(err, gateway.ErrDenied) {
+					t.Fatal(err)
+				}
+				p.AllowedActions = append(p.AllowedActions, "create")
+				f.owner = &ownerRows{epoch: 7, next: 9, repoNext: 11, subjectType: kind, subjectID: p.SubjectId}
+				if tc == "existing" {
+					f.owner.user = 8
+					f.owner.login = "existing"
+				}
+				if tc == "alias" {
+					f.owner.user = 9
+				}
+				before := *f.owner
+				f.fail = tc
+				a, err := store.SmartAuthority()
+				if err != nil {
+					t.Fatal(err)
+				}
+				epoch, err := a.Admit(t.Context(), s)
+				if tc != "new" && tc != "existing" {
+					want := error(io.EOF)
+					if tc == "alias" {
+						want = errState
+					}
+					if !errors.Is(err, want) || before != *f.owner {
+						t.Fatal(err, f.owner)
+					}
+					return
+				}
+				if err != nil || epoch != 7 {
+					t.Fatal(err, epoch)
+				}
+				d := f.owner
+				if d.owner != 9 || d.ownerMapping != 9 || d.ownerName != "owner-gs1" || d.session != s.SessionId {
+					t.Fatal(d)
+				}
+				if tc == "new" && (d.user != 10 || d.next != 11 || !strings.HasPrefix(d.login, "key-")) || tc == "existing" && (d.user != 8 || d.next != 10 || d.login != "existing") {
+					t.Fatal(d)
+				}
+				attempt := discovery{a: a, start: s, route: r, k: scope{"t", "ws"}, epoch: epoch}
+				if err = attempt.reserve(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err = attempt.transition(t.Context(), true); err != nil || d.fullName != "owner-gs1/demo" || !d.repo.ready {
+					t.Fatal(err, d)
 				}
 			})
 		}
