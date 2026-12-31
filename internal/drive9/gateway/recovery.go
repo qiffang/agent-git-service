@@ -120,17 +120,11 @@ func (s *Server) RecoverMerge(ctx context.Context, source MergeSource, client pb
 			return "", nil
 		}
 	case pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED:
-		if len(refs) == 0 {
-			return "", nil
-		}
-		if len(refs) != 1 || refs[0].GetRefName() != "refs/heads/"+base {
+		if len(refs) != 1 || !refs[0].GetOk() || refs[0].RefName != "refs/heads/"+base {
 			return "", receive.ErrUnknown
 		}
-		if !refs[0].Ok {
-			return "", nil
-		}
 		sha := refs[0].CommittedOid
-		if len(sha) == 40 && sha != "0000000000000000000000000000000000000000" && strings.Trim(sha, "0123456789abcdef") == "" && (expected == "" || sha == expected) {
+		if len(sha) == 40 && sha != "0000000000000000000000000000000000000000" && strings.Trim(sha, "0123456789abcdef") == "" && sha == expected {
 			return sha, nil
 		}
 	}

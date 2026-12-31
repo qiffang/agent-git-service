@@ -42,6 +42,9 @@ func (op *Operation) ReadRESTBody() ([]byte, int, error) {
 			break
 		}
 	}
+	if size == 0 && r.Route == "PUT "+repoPath+"/pulls/{number}/merge" {
+		return []byte("{}"), 0, nil
+	}
 	if limit > 0 && !json.Valid(buf[:size]) {
 		return nil, 400, nil
 	}

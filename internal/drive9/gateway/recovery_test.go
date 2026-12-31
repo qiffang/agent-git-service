@@ -232,11 +232,11 @@ func TestRecoverMerge(t *testing.T) {
 					f.expected = ref.CommittedOid
 				}
 			case "uppercase":
-				f.expected = ""
 				ref.CommittedOid = "A" + sha[1:]
+				f.expected = ref.CommittedOid
 			case "short":
-				f.expected = ""
 				ref.CommittedOid = sha[1:]
+				f.expected = ref.CommittedOid
 			case "nil":
 				result.RefStatuses[0] = nil
 			case "many":
@@ -255,11 +255,11 @@ func TestRecoverMerge(t *testing.T) {
 				t.Fatal(f.calls)
 			}
 			switch mode {
-			case "success", "no expected":
+			case "success":
 				if got != sha || err != nil {
 					t.Fatal(got, err)
 				}
-			case "abort", "rejected", "empty":
+			case "abort":
 				if got != "" || err != nil {
 					t.Fatal(got, err)
 				}

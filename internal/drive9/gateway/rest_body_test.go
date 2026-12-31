@@ -18,6 +18,10 @@ func TestRESTBodyLimits(t *testing.T) {
 		chunks         []string
 		status, credit int
 	}{
+		{"PUT", path + "/pulls/1/merge", 0, []string{""}, 200, 0},
+		{"PUT", path + "/pulls/1/merge", -1, []string{" "}, 400, 0},
+		{"PUT", path + "/branches/main/protection", 0, []string{""}, 400, 0},
+		{"POST", path + "/pulls", 0, []string{""}, 400, 0},
 		{"POST", "/api/v3/user/repos", small + 1, nil, 413, 0},
 		{"DELETE", path + "/branches/main/protection", 1, nil, 400, 0},
 		{"DELETE", path + "/git/refs/heads/main", -1, []string{"x"}, 400, 0},
@@ -35,7 +39,11 @@ func TestRESTBodyLimits(t *testing.T) {
 			}
 			if status == 0 {
 				status = 200
-				if string(data) != strings.Join(tc.chunks, "") {
+				want := strings.Join(tc.chunks, "")
+				if tc.path == path+"/pulls/1/merge" && want == "" {
+					want = "{}"
+				}
+				if string(data) != want {
 					t.Error("body mismatch")
 				}
 			} else if data != nil {
