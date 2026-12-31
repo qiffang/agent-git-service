@@ -228,6 +228,12 @@ func checkPlan(t *testing.T, ctx context.Context, db *sql.DB, mode, q string, wa
 		t.Fatal(err)
 	}
 	t.Log(q, plan, actual)
+	if q == firstDue {
+		if !validFirstDue(args, plan, actual, wantRows) {
+			t.Fatalf("unexpected earliest policy plan: %+v %+v", plan, actual)
+		}
+		return
+	}
 	if q == listRepos {
 		if !validRepoPlan(args, plan, actual, wantRows) {
 			t.Fatalf("unexpected owner page plan: %+v %+v", plan, actual)
@@ -993,4 +999,89 @@ func TestTiDBProtectionWake(t *testing.T) {
 		t.Fatal(result, err)
 	}
 	check(false)
+}
+
+func validFirstDue(args []any, plan []planStep, actual []actualStep, want int) bool {
+	if len(plan) == 0 || len(plan) != len(actual) || len(args) != 3 || actual[0].rows != want {
+		return false
+	}
+	key := fmt.Sprintf("%q %q %q", args[0], args[1], args[2])
+	span := "range:[" + key + "," + key + "],keep order:true,"
+	scan, limit := false, false
+	for i, step := range plan {
+		info := strings.ReplaceAll(step.info, ", ", ",")
+		switch {
+		case strings.Contains(step.op, "IndexRangeScan_"):
+			if scan || !strings.HasPrefix(step.object, "table:ags_policy_coordinations, index:by_state_due(") || !strings.HasPrefix(info+",", span) || strings.Contains(info, ",desc") || actual[i].rows < want || actual[i].rows > 64 || want == 0 && actual[i].rows != 0 {
+				return false
+			}
+			scan = true
+		case strings.Contains(step.op, "Limit_"):
+			if info != "count:1" && info != "offset:0,count:1" || actual[i].rows != want {
+				return false
+			}
+			limit = true
+		case strings.Contains(step.op, "IndexReader_"), strings.Contains(step.op, "Projection_"):
+			if actual[i].rows != want {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return scan && limit
+}
+
+func TestTiDBFirstDuePlan(t *testing.T) {
+	dsn := os.Getenv("DRIVE9_AGS_ISOLATED_TEST_DSN")
+	if dsn == "" {
+		t.Skip("isolated TiDB fixture required")
+	}
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	tenant := "fixture-" + uuid.NewString()
+	var args []any
+	for i := range 1024 {
+		fs, state := "busy", "pending"
+		if i%2 == 0 {
+			fs, state = "empty", "done"
+		}
+		args = append(args, tenant, fs, fmt.Sprintf("policy:%04d", i), 3, state, 0, i+1, 1)
+	}
+	const insert = "INSERT INTO ags_policy_coordinations (tenant_id,fs_id,change_id,fs_generation,state,attempts,next_due,updated_ms) VALUES "
+	if _, err := db.ExecContext(ctx, insert+strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,?),", 1024), ","), args...); err != nil {
+		t.Fatal(err)
+	}
+	for fs, want := range map[string]int{"busy": 1, "empty": 0} {
+		checkPlan(t, ctx, db, "EXPLAIN ANALYZE ", firstDue, want, tenant, fs, "pending")
+	}
+}
+
+func TestFirstDuePlanShape(t *testing.T) {
+	args := []any{"t", "ws", "pending"}
+	index := planStep{op: "IndexRangeScan_3", object: "table:ags_policy_coordinations, index:by_state_due(tenant_id, fs_id, state, next_due, change_id)", info: `range:["t" "ws" "pending","t" "ws" "pending"], keep order:true`}
+	plan := []planStep{{op: "IndexReader_1"}, {op: "Limit_2", info: "count:1"}, index}
+	rows := []actualStep{{rows: 1}, {rows: 1}, {rows: 64}}
+	if !validFirstDue(args, plan, rows, 1) {
+		t.Fatal("valid plan")
+	}
+	for _, invalid := range []string{"TopN_3", "Sort_3", "Selection_3", "TableFullScan_3"} {
+		plan[2].op = invalid
+		if validFirstDue(args, plan, rows, 1) {
+			t.Fatal(invalid)
+		}
+	}
+	plan[2] = index
+	if validFirstDue([]any{"t", "other", "pending"}, plan, rows, 1) {
+		t.Fatal("wrong workspace")
+	}
+	rows[2].rows = 65
+	if validFirstDue(args, plan, rows, 1) {
+		t.Fatal("unbounded scan")
+	}
 }
