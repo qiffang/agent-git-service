@@ -133,7 +133,9 @@ func (q policyRead) checkAccess(ctx context.Context, s *pb.SessionStart, r gatew
 	if e != nil {
 		return e
 	}
-	if facts.disabled || facts.role < readRole || r.Receive && (facts.archived || facts.role < writeRole) {
+	// ParseSmart checks the principal actions and scope. Drive9 checks the
+	// specific repository on BindRepo, including for non-members.
+	if facts.disabled || r.Receive && facts.archived {
 		return gateway.ErrDenied
 	}
 	return nil

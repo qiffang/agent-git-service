@@ -16,6 +16,7 @@ import (
 )
 
 type ownerRows struct {
+	subjectType, subjectID              string
 	login, fullName                     string
 	repoNext                            int64
 	repo                                reservation
@@ -44,7 +45,11 @@ func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) 
 		}
 		return &row{data: []driver.Value{d.owner, d.enabled, 3 + d.genOffset}, done: d.owner == 0}, nil
 	case mapping:
-		if a[2].Value != "workspace_owner" || a[3].Value != "drive9_owner:ws" {
+		kind, id := d.subjectType, d.subjectID
+		if kind == "" {
+			kind, id = "workspace_owner", "drive9_owner:ws"
+		}
+		if a[2].Value != kind || a[3].Value != id {
 			f.t.Fatal("subject")
 		}
 		return &row{data: []driver.Value{d.user}, done: d.user == 0}, nil

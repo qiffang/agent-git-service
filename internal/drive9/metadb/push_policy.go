@@ -105,7 +105,22 @@ func (p policyRead) loadActor(ctx context.Context, sub gateway.Subject, r gatewa
 	if repo.id != p.repo || !repo.ready {
 		return a, f, errState
 	}
-	return p.repositoryActor(ctx, uid, a.login, r.Repo)
+	a, f, err = p.repositoryActor(ctx, uid, a.login, r.Repo)
+	if err != nil {
+		return a, f, err
+	}
+	// Publication follows a writable Drive9 bind. Local roles may add
+	// branch-policy privileges but are not a second directory grant.
+	switch sub.Type {
+	case "workspace_owner":
+		a.role = adminRole
+	case "scoped_api_key", "credential_lineage":
+		a.role = max(a.role, writeRole)
+	default:
+		return a, f, gateway.ErrDenied
+	}
+	f.role = a.role
+	return a, f, nil
 }
 
 func (p policyRead) actorLogin(ctx context.Context, uid int64) (string, error) {

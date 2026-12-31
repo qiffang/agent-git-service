@@ -57,7 +57,7 @@ func (f *fake) policyRows(q string, args []driver.NamedValue) (driver.Rows, erro
 		if tc == "missing repo" {
 			return result()
 		}
-		if org || tc == "collab" || tc == "personal" || tc == "reader" || tc == "triage" {
+		if org || strings.HasPrefix(tc, "restrict") || tc == "collab" || tc == "personal" || tc == "reader" || tc == "triage" {
 			return result(int64(8), "demo", "group/demo", "main", false, false)
 		}
 		def := "refs/heads/main"
@@ -77,6 +77,9 @@ func (f *fake) policyRows(q string, args []driver.NamedValue) (driver.Rows, erro
 		}
 		return result()
 	case collabQuery:
+		if tc == "restrict admin" {
+			return result("admin")
+		}
 		if tc == "bad grant" {
 			return result("unknown")
 		}
@@ -121,6 +124,9 @@ func (f *fake) policyRows(q string, args []driver.NamedValue) (driver.Rows, erro
 		if args[3].Value != "topic" {
 			f.t.Fatal("wrong branch")
 		}
+		if strings.HasPrefix(tc, "restrict") {
+			return result(tc == "restrict enforced", false, false, false, `{"users":["another"]}`, "", "")
+		}
 		if tc == "org team" {
 			return result(true, false, false, false, "{\"teams\":[\"DEV\"]}", "", "")
 		}
@@ -153,7 +159,7 @@ func TestScopedPushPolicy(t *testing.T) {
 		name string
 		want gateway.RefDecision
 	}{
-		{"owner", force}, {"personal", reject}, {"org default", force}, {"org admin", force}, {"org team", ff}, {"org unrelated", reject}, {"collab", force}, {"archived", reject}, {"disabled", reject}, {"signature", reject}, {"checks", ff}, {"tie", reject}, {"rule", ff},
+		{"owner", force}, {"personal", force}, {"org default", force}, {"org admin", force}, {"org team", ff}, {"org unrelated", force}, {"collab", force}, {"archived", reject}, {"disabled", reject}, {"signature", reject}, {"checks", ff}, {"tie", reject}, {"rule", ff},
 		{"missing user", 99}, {"missing repo", 99}, {"bad default", 99}, {"malformed", 99}, {statusQuery, 99}, {runQuery, 99}, {branchQuery, 99}, {collabQuery, 99}, {rulesQuery, 99},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -174,6 +180,46 @@ func TestScopedPushPolicy(t *testing.T) {
 				}
 			} else if e != nil || len(got) != 1 || got[u] != tc.want {
 				t.Fatal(got, e)
+			}
+		})
+	}
+}
+
+func TestDrive9PushRoles(t *testing.T) {
+	for _, tc := range []struct {
+		kind, id, scenario string
+		want               gateway.RefDecision
+	}{
+		{"workspace_owner", "drive9_owner:ws", "restrict", gateway.RequireFastForward},
+		{"workspace_owner", "drive9_owner:ws", "restrict enforced", gateway.RejectRef},
+		{"scoped_api_key", "drive9_apikey:k", "personal", gateway.PermitForceOrDelete},
+		{"scoped_api_key", "drive9_apikey:k", "restrict", gateway.RejectRef},
+		{"scoped_api_key", "drive9_apikey:k", "restrict admin", gateway.RequireFastForward},
+		{"credential_lineage", "iam:actor", "reader", gateway.PermitForceOrDelete},
+		{"credential_lineage", "iam:actor", "restrict", gateway.RejectRef},
+	} {
+		t.Run(tc.kind+"/"+tc.scenario, func(t *testing.T) {
+			d, f, s, _ := creationSetup(t)
+			f.owner.repo = reservation{id: 10, op: "create:old", ready: true}
+			f.owner.subjectType, f.owner.subjectID = tc.kind, tc.id
+			f.fail = tc.scenario
+			s.Principal.SubjectType, s.Principal.SubjectId = tc.kind, tc.id
+			if tc.kind == "scoped_api_key" {
+				s.Principal.ApiKeyId = "k"
+			}
+			a, err := d.a.Store.SmartAuthority()
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.HttpRequest = &pb.HttpRequestMeta{Path: "/gs1/demo.git/git-receive-pack", Method: "POST", HasBody: true, ContentLength: -1}
+			u := receive.Update{Ref: "refs/heads/topic", Old: strings.Repeat("1", 40), New: strings.Repeat("2", 40)}
+			s.PushIntent = &pb.FrozenPushIntent{Refs: []*pb.ExpectedRefIntent{{RefName: u.Ref, OldOid: u.Old, NewOid: u.New}}}
+			if err = a.Check(t.Context(), s, 7); err != nil {
+				t.Fatal(err)
+			}
+			got, err := a.AuthorizeRefs(t.Context(), s, 7, "10", "proc_receive", []receive.Update{u})
+			if err != nil || len(got) != 1 || got[u] != tc.want {
+				t.Fatal(got, err)
 			}
 		})
 	}
