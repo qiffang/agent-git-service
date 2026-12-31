@@ -237,6 +237,11 @@ func TestDirectPushNamespaces(t *testing.T) {
 		ref, newOID string
 		keep, force bool
 	}{
+		{"refs/pull", next, false, false},
+		{"refs/heads", zero, false, false},
+		{"refs/tags", next, false, false},
+		{"refs/foo", next, false, false},
+		{"refs/locks", zero, false, false},
 		{"refs/pull/7/head", next, false, false},
 		{"refs/pull/7/head", zero, false, false},
 		{"refs/locks/task", next, true, false},

@@ -70,7 +70,8 @@ func selectRefs(i receive.Intent, source string, decisions map[receive.Update]Re
 			return nil, ErrProtocol
 		}
 		if source == "proc_receive" {
-			if strings.HasPrefix(u.Ref, "refs/pull/") {
+			ns, name, ok := strings.Cut(strings.TrimPrefix(u.Ref, "refs/"), "/")
+			if !strings.HasPrefix(u.Ref, "refs/") || !ok || ns == "" || name == "" || ns == "pull" {
 				continue
 			}
 			if u.New != zero && !strings.HasPrefix(u.Ref, "refs/heads/") && !strings.HasPrefix(u.Ref, "refs/tags/") {

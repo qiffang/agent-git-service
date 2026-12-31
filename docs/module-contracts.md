@@ -433,11 +433,19 @@ and tag protection, lock rules and approvals for each exact old/new/ref
 tuple. Return an explicit decision per tuple. Missing decisions, faults
 and cancellation abort the operation.
 
-For proc_receive, always reject refs/pull/* and clear AllowNonFf on
+For proc_receive, reject bare namespaces and refs/pull/*, and clear AllowNonFf on
 non-delete updates outside refs/heads/* and refs/tags/*, even when the
 policy grants force. A custom ref deletion still requires explicit
 permission and exact old-OID comparison. The storage server must enforce
 ancestry for all custom namespaces before deployment.
+
+The metadb direct push evaluator takes one validated tuple and its scoped
+facts. Require an active ready repository and Write or higher. Never delete
+the default branch. Only Maintain or Admin may replace existing tags.
+Branch admin exemptions cover restrictions, PR and status gates only.
+Deletion needs explicit protected-branch permission and restrictions but
+has no target commit to verify. All matching active rulesets intersect,
+including for admins. The evaluator alone does not fetch policy data.
 
 Keep permitted updates in hook order. Only explicit force/delete approval
 may set AllowNonFf. On a complete denial or any atomic denial send one
