@@ -20,6 +20,7 @@ import (
 
 // Scripted driver exercises database/sql's prepare and transaction path.
 type fake struct {
+	job                                                                                   *jobRows
 	owner                                                                                 *ownerRows
 	ownerTx                                                                               ownerRows
 	fixture                                                                               *initRows
@@ -94,6 +95,9 @@ func (s *stmt) Query([]driver.Value) (driver.Rows, error) { panic("legacy query"
 func (s *stmt) ExecContext(_ context.Context, args []driver.NamedValue) (driver.Result, error) {
 	f := s.f
 	f.execs++
+	if f.job != nil {
+		return f.job.exec(s.q, args)
+	}
 	if f.owner != nil {
 		return f.ownerExec(s.q, args)
 	}
@@ -162,6 +166,9 @@ func (r *row) Next(dst []driver.Value) error {
 func (s *stmt) QueryContext(_ context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	f := s.f
 	f.queries++
+	if f.job != nil && s.q != isolation {
+		return f.job.read(s.q)
+	}
 	if f.owner != nil && s.q != isolation {
 		return f.ownerQuery(s.q, args)
 	}
@@ -177,9 +184,9 @@ func (s *stmt) QueryContext(_ context.Context, args []driver.NamedValue) (driver
 		r.done = f.fail != "conflict"
 	case lockProtection:
 		r.data = []driver.Value{1}
-		r.done = f.fail == "absent" || f.fail == putProtection
+		r.done = strings.HasPrefix(f.fail, "absent") || f.fail == putProtection
 	case lockBusinessRepo:
-		r.data = []driver.Value{1, "demo", "owner-gs1/demo", "refs/heads/main", f.fail == "archived", f.fail == "disabled"}
+		r.data = []driver.Value{1, "demo", "owner-gs1/demo", "refs/heads/main", strings.HasSuffix(f.fail, "archived"), strings.HasSuffix(f.fail, "disabled")}
 	case lockDue:
 		r.data = []driver.Value{false, 0}
 		r.done = f.fail == seedWake

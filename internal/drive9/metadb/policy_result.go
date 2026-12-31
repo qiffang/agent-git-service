@@ -51,7 +51,7 @@ func (j policyJob) save(ctx context.Context, tx *sql.Tx, result string, now int6
 	default:
 		return "", errState
 	}
-	_, err := tx.ExecContext(ctx, updatePolicyJob, result, attempts, due, now, k.tenant, k.fs, j.id)
+	err := exactlyOne(tx.ExecContext(ctx, updatePolicyJob, result, attempts, due, now, k.tenant, k.fs, j.id))
 	return result, err
 }
 

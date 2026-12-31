@@ -116,11 +116,17 @@ func (s *Store) commitProtection(ctx context.Context, st *pb.SessionStart, epoch
 		if err = exactlyOne(tx.ExecContext(ctx, advanceSession, next, k.tenant, k.fs, strings.ToLower(st.SessionId), gen, v.epoch, st.OpId)); err != nil {
 			return err
 		}
-		if err = q.replacePolicy(ctx, branch, row); err != nil {
-			return err
+		// Preserve the lock order, but check repository access before
+		// revealing whether a protection row exists.
+		policyErr := q.replacePolicy(ctx, branch, row)
+		if policyErr != nil && !errors.Is(policyErr, gateway.ErrNotFound) {
+			return policyErr
 		}
 		if err = q.writableTarget(ctx, target); err != nil {
 			return err
+		}
+		if policyErr != nil {
+			return policyErr
 		}
 		for i := 0; i < 16; i++ {
 			if err = exactlyOne(tx.ExecContext(ctx, advance, next, false, k.tenant, k.fs, i)); err != nil {

@@ -36,3 +36,13 @@ func TestCommitProtection(t *testing.T) {
 		t.Fatal(err, f)
 	}
 }
+
+func TestDeleteProtectionRestrictedRepo(t *testing.T) {
+	for _, mode := range []string{"archived", "disabled", "absent archived", "absent disabled"} {
+		s, f := fixture(t, mode)
+		err := s.commitProtection(t.Context(), ownerStart(), 7, readTarget{1, 1, "gs1", "demo"}, "main", nil)
+		if !errors.Is(err, gateway.ErrDenied) || f.rollbacks != 1 || f.updates != 0 {
+			t.Fatal(mode, err)
+		}
+	}
+}
