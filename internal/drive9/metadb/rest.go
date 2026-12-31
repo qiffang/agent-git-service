@@ -109,6 +109,9 @@ func (a *Authority) readREST(ctx context.Context, op *gateway.Operation, r gatew
 	if closeErr := repo.Close(); closeErr != nil {
 		return closeErr
 	}
+	if errors.Is(err, gitstore.ErrBranchLimit) {
+		return op.RespondREST(422, nil)
+	}
 	if err != nil {
 		return op.RespondREST(gateway.RESTStatus(err), nil)
 	}
@@ -182,7 +185,7 @@ func branchJSON(name, sha string, protected bool) any {
 }
 
 // Match the standalone REST pagination defaults without multiplying untrusted page numbers first.
-func branchPage(rows []gitstore.BranchInfo, raw string) []gitstore.BranchInfo {
+func branchPage(rows []string, raw string) []string {
 	args, _ := url.ParseQuery(raw)
 	page, _ := strconv.Atoi(args.Get("page"))
 	size, _ := strconv.Atoi(args.Get("per_page"))
@@ -194,18 +197,32 @@ func branchPage(rows []gitstore.BranchInfo, raw string) []gitstore.BranchInfo {
 	if page-1 > len(rows)/size {
 		return nil
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
+	sort.Strings(rows)
 	rows = rows[(page-1)*size:]
 	return rows[:min(size, len(rows))]
 }
 
 func (a *Authority) listBranches(ctx context.Context, k scope, t readTarget, h *pb.HttpRequestMeta, repo *gitstore.RepoSession) (any, error) {
+	// Check disabled repositories before returning any scan-dependent status.
+	if err := a.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := (policyRead{tx, k, t.id}).repoJSON(ctx, t, h.PublicBaseUrl)
+		return err
+	}); err != nil {
+		return nil, err
+	}
 	// Keep filesystem RPCs outside the metadata transaction.
-	rows, err := repo.ListBranches(ctx)
+	rows, err := repo.BranchNames(ctx)
 	if err != nil {
 		return nil, err
 	}
 	rows = branchPage(rows, h.RawQuery)
+	heads := make([]string, len(rows))
+	for i, name := range rows {
+		heads[i], err = repo.HeadSHA(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+	}
 	result := make([]any, len(rows))
 	err = a.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
 		q := policyRead{tx, k, t.id}
@@ -213,11 +230,11 @@ func (a *Authority) listBranches(ctx context.Context, k scope, t readTarget, h *
 			return e
 		}
 		for i, row := range rows {
-			b, e := q.protection(ctx, actor{}, receive.Update{Ref: "refs/heads/" + row.Name, New: zeroOID})
+			b, e := q.protection(ctx, actor{}, receive.Update{Ref: "refs/heads/" + row, New: zeroOID})
 			if e != nil {
 				return e
 			}
-			result[i] = branchJSON(row.Name, row.SHA, b != nil)
+			result[i] = branchJSON(row, heads[i], b != nil)
 		}
 		return nil
 	})

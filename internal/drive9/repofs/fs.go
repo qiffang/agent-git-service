@@ -208,41 +208,56 @@ func (f *FS) ReadDir(name string) ([]os.FileInfo, error) {
 
 // ReadEntries retains stream-local identities for the FUSE adapter.
 func (f *FS) ReadEntries(name string) ([]*pb.DirEntry, error) {
+	var out []*pb.DirEntry
+	err := f.visit(name, func(d *pb.DirEntry) error { out = append(out, d); return nil })
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// VisitDir stops before requesting the next page if the consumer returns an error.
+func (f *FS) VisitDir(name string, visit func(os.FileInfo) error) error {
+	return f.visit(name, func(d *pb.DirEntry) error { return visit(info{d.Name, d.Attr}) })
+}
+
+func (f *FS) visit(name string, visit func(*pb.DirEntry) error) error {
 	p, e := f.resolve(name)
 	if e != nil {
-		return nil, e
+		return e
 	}
 	op := &pb.FsReadDirOp{RelPath: p, Limit: 128, IncludeAttrs: true}
-	var out []*pb.DirEntry
 	seen := map[string]bool{}
 	for {
 		r, e := f.call(&pb.FsRequest{Op: &pb.FsRequest_ReadDir{ReadDir: op}})
 		if e != nil {
-			return nil, e
+			return e
 		}
-		if len(out)+len(r.Entries) > 65536 || len(r.NextCursor) > 4096 {
-			return nil, syscall.EOVERFLOW
+		if len(seen)+len(r.Entries) > 65536 || len(r.NextCursor) > 4096 {
+			return syscall.EOVERFLOW
 		}
 		if len(r.Entries) > 128 {
-			return nil, syscall.EIO
+			return syscall.EIO
 		}
 		for _, d := range r.Entries {
 			if d == nil || d.Attr == nil || d.Attr.Size < 0 || len(d.Name) > 255 || !fs.ValidPath(d.Name) || d.Name == "." || strings.ContainsAny(d.Name, "/\\\x00") || seen[d.Name] {
-				return nil, syscall.EIO
+				return syscall.EIO
 			}
 			seen[d.Name] = true
-			out = append(out, d)
+			if err := visit(d); err != nil {
+				return err
+			}
 		}
 		if r.NextCursor == "" {
 			break
 		}
 		if r.NextCursor == op.Cursor || len(r.Entries) == 0 {
-			return nil, syscall.EIO
+			return syscall.EIO
 		}
 		op.Cursor = r.NextCursor
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
+	return nil
 }
 func (f *FS) MkdirAll(name string, mode os.FileMode) error {
 	if !f.writable {

@@ -3,6 +3,8 @@ package gitstore
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -82,21 +84,68 @@ func (s *RepoSession) Close() error {
 	return s.closeErr
 }
 
-func (s *RepoSession) ListBranches(ctx context.Context) ([]BranchInfo, error) {
+const MaxListableBranches = 4096
+
+var ErrBranchLimit = errors.New("too many branches")
+
+// Drive9 rejects packed refs at bind time. Walk loose heads only, since
+// go-git IterReferences eagerly opens every ref, including tags.
+func (s *RepoSession) BranchNames(ctx context.Context) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closing.Load() || s.store == nil {
 		return nil, ErrSession
 	}
 	b := s.store.bound
-	rows, err := s.store.ListBranches(ctx, b.name)
+	if err := b.check(ctx, b.name, false); err != nil {
+		return nil, err
+	}
+	var names []string
+	var walk func(string) error
+	walk = func(dir string) error {
+		return visitDir(b.fs, dir, func(entry os.FileInfo) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			ref := dir + "/" + entry.Name()
+			if entry.IsDir() {
+				return walk(ref)
+			}
+			if !entry.Mode().IsRegular() || plumbing.ReferenceName(ref).Validate() != nil {
+				return ErrSession
+			}
+			if len(names) >= MaxListableBranches {
+				return ErrBranchLimit
+			}
+			names = append(names, strings.TrimPrefix(ref, "refs/heads/"))
+			return nil
+		})
+	}
+	if err := walk("refs/heads"); err != nil {
+		return nil, err
+	}
+	if err := b.check(ctx, b.name, false); err != nil {
+		return nil, err
+	}
+	return names, nil
+}
+
+func visitDir(fs billy.Filesystem, dir string, visit func(os.FileInfo) error) error {
+	if paged, ok := fs.(interface {
+		VisitDir(string, func(os.FileInfo) error) error
+	}); ok {
+		return paged.VisitDir(dir, visit)
+	}
+	entries, err := fs.ReadDir(dir)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err = b.check(ctx, b.name, false); err != nil {
-		return nil, err
+	for _, entry := range entries {
+		if err := visit(entry); err != nil {
+			return err
+		}
 	}
-	return rows, nil
+	return nil
 }
 
 func (s *RepoSession) HeadSHA(ctx context.Context, branch string) (string, error) {

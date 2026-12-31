@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/go-git/go-git/v5/storage/filesystem"
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
+	"github.com/ngaut/agent-git-service/internal/drive9/repofs"
 	"github.com/ngaut/agent-git-service/internal/gitstore"
 )
 
@@ -129,20 +131,20 @@ func TestBoundRESTRead(t *testing.T) {
 	if err = session.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = session.ListBranches(t.Context()); !errors.Is(err, gitstore.ErrSession) {
+	if _, err = session.BranchNames(t.Context()); !errors.Is(err, gitstore.ErrSession) {
 		t.Fatal(err)
 	}
 }
 
 func TestBranchPage(t *testing.T) {
-	rows := []gitstore.BranchInfo{{Name: "z"}, {Name: "a"}, {Name: "b"}}
-	if page := branchPage(rows, "page=2&per_page=1"); len(page) != 1 || page[0].Name != "b" {
+	rows := []string{"z", "a", "b"}
+	if page := branchPage(rows, "page=2&per_page=1"); len(page) != 1 || page[0] != "b" {
 		t.Fatal(page)
 	}
 	if len(branchPage(rows, "page=9223372036854775807")) != 0 {
 		t.Fatal("page overflow")
 	}
-	rows = make([]gitstore.BranchInfo, 101)
+	rows = make([]string, 101)
 	if len(branchPage(rows, "")) != 30 || len(branchPage(rows, "per_page=101")) != 100 {
 		t.Fatal("page bounds")
 	}
@@ -159,6 +161,67 @@ func TestRESTTargetRefusals(t *testing.T) {
 			s.HttpRequest.Path = "/api/v3/repos/other/demo"
 		}
 		if err := a.Check(t.Context(), s, 7); !errors.Is(err, gateway.ErrNotFound) {
+			t.Fatal(err)
+		}
+	}
+}
+
+type branchPages struct {
+	t        *testing.T
+	count    int
+	overflow bool
+}
+
+func (p *branchPages) Call(_ context.Context, r *pb.FsRequest) (*pb.FsResponse, error) {
+	op := r.GetReadDir()
+	if op == nil || op.Limit != 128 {
+		p.t.Fatal("unexpected ref read")
+	}
+	switch op.RelPath {
+	case "refs/heads":
+		return &pb.FsResponse{Entries: []*pb.DirEntry{{Name: "topic", Attr: &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_DIR}}}}, nil
+	case "refs/heads/topic":
+	default:
+		p.t.Fatal("unexpected subtree", op.RelPath)
+	}
+	if p.count > 4096 {
+		p.t.Fatal("requested page after overflow")
+	}
+	page := &pb.FsResponse{}
+	n := 128
+	if p.count == 4096 {
+		n = 1
+	}
+	for range n {
+		p.count++
+		page.Entries = append(page.Entries, &pb.DirEntry{Name: strconv.Itoa(p.count), Attr: &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_FILE}})
+	}
+	if p.count < 4096 || p.overflow {
+		page.NextCursor = strconv.Itoa(p.count)
+	}
+	return page, nil
+}
+
+func TestBranchNameBudget(t *testing.T) {
+	for _, overflow := range []bool{false, true} {
+		pages := &branchPages{t: t, overflow: overflow}
+		fs, err := repofs.New(t.Context(), pages, 256<<10, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := gitstore.BindRepository("gs2/demo", restFS{fs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		names, err := s.BranchNames(t.Context())
+		if overflow {
+			if !errors.Is(err, gitstore.ErrBranchLimit) || names != nil || pages.count != 4097 {
+				t.Fatal(len(names), err, pages.count)
+			}
+		} else if err != nil || len(names) != 4096 || names[4095] != "topic/4096" {
+			t.Fatal(len(names), err)
+		}
+		if err = s.Close(); err != nil {
 			t.Fatal(err)
 		}
 	}
