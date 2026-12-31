@@ -32,7 +32,7 @@ func TestSubject(t *testing.T) {
 		{"system_maint", "drive9_maint:gc", false},
 		{"external_subject", "mcp_oauth:family1", false}, {"unknown", "x:y", false},
 	} {
-		st := &pb.SessionStart{Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws :", FsGeneration: 1}, Principal: &pb.VerifiedPrincipal{SubjectType: tc.kind, SubjectId: tc.id, ApiKeyId: "k+"}}
+		st := &pb.SessionStart{Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws :", FsGeneration: 1}, Principal: &pb.VerifiedPrincipal{Space: "gs1", SubjectType: tc.kind, SubjectId: tc.id, ApiKeyId: "k+"}}
 		key, e := ForegroundSubject(st)
 		if tc.ok {
 			if e != nil || key.ID != st.Principal.SubjectId || key.Type != tc.kind {
@@ -91,5 +91,16 @@ func TestDeleteConfirmation(t *testing.T) {
 		} else if !errors.Is(e, receive.ErrUnknown) {
 			t.Fatal(oid, e)
 		}
+	}
+}
+
+func TestSpacePart(t *testing.T) {
+	for _, s := range []string{"", ".", "..", "/", "a:b", "a%b", "a b", "a\\b", "a\x01", "a\u3000b", strings.Repeat("s", 256)} {
+		if validSpace(s) {
+			t.Error(s)
+		}
+	}
+	if !validSpace("gs1") || !validSpace(strings.Repeat("a", 255)) {
+		t.Fatal("valid space rejected")
 	}
 }

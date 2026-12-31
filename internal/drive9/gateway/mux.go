@@ -145,6 +145,12 @@ func (m *mux) pump() {
 }
 
 func (m *mux) Read(dst []byte) (int, error) {
+	return m.read(dst, false)
+}
+
+// For bounded REST reads, filling the final byte means overflow. Do not
+// replenish frame credit when that byte consumes the last pending chunk.
+func (m *mux) read(dst []byte, bounded bool) (int, error) {
 	m.readMu.Lock()
 	defer m.readMu.Unlock()
 	if err := m.guard(); err != nil {
@@ -182,7 +188,7 @@ func (m *mux) Read(dst []byte) (int, error) {
 	}
 	n := copy(dst, m.pending)
 	m.pending = m.pending[n:]
-	if len(m.pending) == 0 && !m.ended.Load() {
+	if len(m.pending) == 0 && !m.ended.Load() && (!bounded || n < len(dst)) {
 		if e := m.grant(1); e != nil {
 			return n, e
 		}

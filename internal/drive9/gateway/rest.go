@@ -122,7 +122,7 @@ func RESTRead(s *pb.SessionStart) (RESTRequest, error) {
 	default:
 		return RESTRequest{}, ErrNotImplemented
 	}
-	if p == nil || !validPart(p.Space) || s.PushIntent != nil || h.HasBody || h.ContentLength > 0 {
+	if p == nil || !validSpace(p.Space) || s.PushIntent != nil || h.HasBody || h.ContentLength > 0 {
 		return RESTRequest{}, ErrDenied
 	}
 	if p.ScopedRepoName != "" && p.ScopedRepoName != r.Repo || !slices.Contains(p.AllowedActions, "read") {

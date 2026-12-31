@@ -3,6 +3,8 @@ package gateway
 import (
 	"net/url"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 )
@@ -23,7 +25,7 @@ func canonicalPart(s string) bool {
 // the peer and session binding before looking up a mapping under this key.
 func ForegroundSubject(start *pb.SessionStart) (Subject, error) {
 	p, k := start.GetPrincipal(), start.GetScope()
-	if p == nil || k == nil || !clean(k.TenantId) || !clean(k.FsId) || k.FsGeneration <= 0 {
+	if p == nil || !validSpace(p.Space) || k == nil || !clean(k.TenantId) || !clean(k.FsId) || k.FsGeneration <= 0 {
 		return Subject{}, ErrDenied
 	}
 	switch p.SubjectType {
@@ -44,4 +46,8 @@ func ForegroundSubject(start *pb.SessionStart) (Subject, error) {
 		return Subject{}, ErrDenied
 	}
 	return Subject{TenantID: k.TenantId, FSID: k.FsId, Type: p.SubjectType, ID: p.SubjectId}, nil
+}
+
+func validSpace(s string) bool {
+	return len(s) <= 255 && validPart(s) && utf8.ValidString(s) && !strings.ContainsAny(s, ":%") && strings.IndexFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
 }

@@ -23,7 +23,7 @@ type SmartRequest struct {
 
 func ParseSmart(start *pb.SessionStart) (SmartRequest, error) {
 	p, h := start.GetPrincipal(), start.GetHttpRequest()
-	if p == nil || h == nil || !validPart(p.Space) || strings.Contains(p.Space, "%") {
+	if p == nil || h == nil || !validSpace(p.Space) {
 		return SmartRequest{}, ErrDenied
 	}
 	tail, ok := strings.CutPrefix(h.Path, "/"+p.Space+"/")
