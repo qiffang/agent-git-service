@@ -92,3 +92,47 @@ func (s *Server) queryResult(ctx context.Context, req *pb.QueryOperationResultRe
 	}
 	return result, nil
 }
+
+// MergeSource loads the pending operation, short base branch and intended
+// commit from the authorized repository's durable pull request.
+type MergeSource interface {
+	PendingMerge(context.Context) (*pb.QueryOperationResultRequest, string, string, error)
+}
+
+// RecoverMerge returns the confirmed merge SHA. Only an empty SHA with
+// no error allows the caller to clear the fence and retry the merge.
+func (s *Server) RecoverMerge(ctx context.Context, source MergeSource, client pb.Drive9GitBackendClient) (string, error) {
+	if source == nil || client == nil || ctx.Err() != nil {
+		return "", receive.ErrUnknown
+	}
+	req, base, expected, err := source.PendingMerge(ctx)
+	if err != nil || !parentID(req.GetOpId()) || !ValidShortBranch(base) {
+		return "", receive.ErrUnknown
+	}
+	result, err := s.queryResult(ctx, req, client)
+	if err != nil {
+		return "", err
+	}
+	refs := result.RefStatuses
+	switch result.Outcome {
+	case pb.OperationOutcome_OPERATION_OUTCOME_ABORTED:
+		if len(refs) == 0 {
+			return "", nil
+		}
+	case pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED:
+		if len(refs) == 0 {
+			return "", nil
+		}
+		if len(refs) != 1 || refs[0].GetRefName() != "refs/heads/"+base {
+			return "", receive.ErrUnknown
+		}
+		if !refs[0].Ok {
+			return "", nil
+		}
+		sha := refs[0].CommittedOid
+		if len(sha) == 40 && strings.Trim(sha, "0123456789abcdef") == "" && (expected == "" || sha == expected) {
+			return sha, nil
+		}
+	}
+	return "", receive.ErrUnknown
+}

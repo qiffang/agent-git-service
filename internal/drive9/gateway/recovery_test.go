@@ -186,3 +186,82 @@ func TestEmptyPublicationRecovery(t *testing.T) {
 		})
 	}
 }
+
+type mergeFixture struct {
+	*recoveryFixture
+	base, expected string
+}
+
+func (f mergeFixture) PendingMerge(ctx context.Context) (*pb.QueryOperationResultRequest, string, string, error) {
+	req, _, err := f.PendingPublication(ctx)
+	return req, f.base, f.expected, err
+}
+
+func TestRecoverMerge(t *testing.T) {
+	const sha = "abcdef1234567890abcdef1234567890abcdef12"
+	for _, mode := range []string{"success", "no expected", "abort", "rejected", "empty", "unknown", "wrong base", "wrong rejected", "wrong oid", "uppercase", "short", "nil", "many", "abort with refs", "denied", "invalid branch", "unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			s, _, _, _ := setup(t, func(context.Context, *Operation) error { return nil })
+			ref := &pb.RefPublishStatus{RefName: "refs/heads/release/main", Ok: true, CommittedOid: sha}
+			result := &pb.QueryOperationResultResponse{Outcome: pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED, RefStatuses: []*pb.RefPublishStatus{ref}}
+			f := mergeFixture{&recoveryFixture{t: t, out: result}, "release/main", sha}
+			calls := 1
+			switch mode {
+			case "no expected":
+				f.expected = ""
+			case "abort":
+				result.Outcome = pb.OperationOutcome_OPERATION_OUTCOME_ABORTED
+				result.RefStatuses = nil
+			case "abort with refs":
+				result.Outcome = pb.OperationOutcome_OPERATION_OUTCOME_ABORTED
+			case "rejected":
+				ref.Ok = false
+			case "empty":
+				result.RefStatuses = nil
+			case "unknown":
+				result.Outcome = pb.OperationOutcome_OPERATION_OUTCOME_UNKNOWN
+			case "wrong base", "wrong rejected":
+				ref.RefName = "refs/heads/other"
+				ref.Ok = mode == "wrong base"
+			case "wrong oid":
+				f.expected = sha[1:] + "0"
+			case "uppercase":
+				f.expected = ""
+				ref.CommittedOid = "A" + sha[1:]
+			case "short":
+				f.expected = ""
+				ref.CommittedOid = sha[1:]
+			case "nil":
+				result.RefStatuses[0] = nil
+			case "many":
+				result.RefStatuses = append(result.RefStatuses, ref)
+			case "denied":
+				f.denied = ErrDenied
+				calls = 0
+			case "invalid branch":
+				f.base = "refs/heads/main"
+				calls = 0
+			case "unavailable":
+				f.err = io.EOF
+			}
+			got, err := s.RecoverMerge(t.Context(), f, f)
+			if f.calls != calls {
+				t.Fatal(f.calls)
+			}
+			switch mode {
+			case "success", "no expected":
+				if got != sha || err != nil {
+					t.Fatal(got, err)
+				}
+			case "abort", "rejected", "empty":
+				if got != "" || err != nil {
+					t.Fatal(got, err)
+				}
+			default:
+				if got != "" || !errors.Is(err, receive.ErrUnknown) {
+					t.Fatal(got, err)
+				}
+			}
+		})
+	}
+}
