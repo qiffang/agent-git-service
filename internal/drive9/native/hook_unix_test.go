@@ -65,8 +65,17 @@ func TestHookRelay(t *testing.T) {
 					return e
 				}
 				if mode == "malformed" {
-					_, e = io.WriteString(c, "xxxx")
-					return e
+					if _, e = io.WriteString(c, "xxxx"); e != nil {
+						return e
+					}
+					// Keep the simulated Git process alive until the relay
+					// accepts and rejects the packet. Otherwise listener close
+					// can win the race and exercise the no-hook case instead.
+					var reply [1]byte
+					if n, err := c.Read(reply[:]); n != 0 || err != io.EOF {
+						t.Errorf("malformed hook response: n=%d err=%v", n, err)
+					}
+					return nil
 				}
 				input := packet("version=1") + packet(u.Old+" "+u.New+" "+u.Ref)
 				var out strings.Builder
