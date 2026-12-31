@@ -273,17 +273,28 @@ func (p policyRead) passed(ctx context.Context, sha string, names map[string]boo
 	return true, nil
 }
 
+type protectionRow struct {
+	guard                       branchGuard
+	restriction, review, checks string
+}
+
+func (p policyRead) protectionRow(ctx context.Context, branch string) (protectionRow, error) {
+	var row protectionRow
+	b := &row.guard
+	err := p.row(ctx, branchQuery, p.repo, branch).Scan(&b.enforceAdmins, &b.needsSignature, &b.allowForce, &b.allowDelete, &row.restriction, &row.review, &row.checks)
+	return row, err
+}
+
 func (p policyRead) protection(ctx context.Context, a actor, u receive.Update) (*branchGuard, error) {
-	var b branchGuard
-	var restriction, review, checks string
-	err := p.row(ctx, branchQuery, p.repo, strings.TrimPrefix(u.Ref, "refs/heads/")).Scan(&b.enforceAdmins, &b.needsSignature, &b.allowForce, &b.allowDelete, &restriction, &review, &checks)
+	row, err := p.protectionRow(ctx, strings.TrimPrefix(u.Ref, "refs/heads/"))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	names, err := b.parse(a, restriction, review, checks)
+	b := row.guard
+	names, err := b.parse(a, row.restriction, row.review, row.checks)
 	if err != nil {
 		return nil, err
 	}

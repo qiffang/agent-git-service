@@ -118,7 +118,7 @@ func RESTRead(s *pb.SessionStart) (RESTRequest, error) {
 		return RESTRequest{}, err
 	}
 	switch r.Route {
-	case "GET " + repoPath, "GET " + repoPath + "/branches/*", "GET " + repoPath + "/git/ref/heads/*", "GET " + repoPath + "/git/refs/heads/*":
+	case "GET " + repoPath + "/branches/*/protection", "GET " + repoPath, "GET " + repoPath + "/branches/*", "GET " + repoPath + "/git/ref/heads/*", "GET " + repoPath + "/git/refs/heads/*":
 	default:
 		return RESTRequest{}, ErrNotImplemented
 	}

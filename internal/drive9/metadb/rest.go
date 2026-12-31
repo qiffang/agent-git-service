@@ -3,6 +3,7 @@ package metadb
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"strconv"
@@ -115,6 +116,10 @@ func (a *Authority) readBound(ctx context.Context, k scope, t readTarget, r gate
 		q := policyRead{tx, k, t.id}
 		var e error
 		value, e = q.repoJSON(ctx, t, base)
+		if e == nil && strings.HasSuffix(r.Route, "/protection") {
+			value, e = q.protectionJSON(ctx, r.Branch)
+			return e
+		}
 		if e != nil || r.Branch == "" || !strings.HasSuffix(r.Route, "/branches/*") {
 			return e
 		}
@@ -122,7 +127,7 @@ func (a *Authority) readBound(ctx context.Context, k scope, t readTarget, r gate
 		protected = b != nil
 		return e
 	})
-	if err != nil || r.Branch == "" {
+	if err != nil || r.Branch == "" || strings.HasSuffix(r.Route, "/protection") {
 		return value, err
 	}
 	sha, err := repo.HeadSHA(ctx, r.Branch)
@@ -136,4 +141,32 @@ func (a *Authority) readBound(ctx context.Context, k scope, t readTarget, r gate
 		return map[string]any{"name": r.Branch, "commit": map[string]string{"sha": sha}, "protected": protected}, nil
 	}
 	return map[string]any{"ref": "refs/heads/" + r.Branch, "object": map[string]string{"type": "commit", "sha": sha}}, nil
+}
+
+func (q policyRead) protectionJSON(ctx context.Context, branch string) (any, error) {
+	row, err := q.protectionRow(ctx, branch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, gateway.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	b := row.guard
+	if _, err = b.parse(actor{}, row.restriction, row.review, row.checks); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"enforce_admins": b.enforceAdmins, "required_signatures": b.needsSignature,
+		"allow_force_pushes": b.allowForce, "allow_deletions": b.allowDelete,
+		"restrictions":                  policyJSON(row.restriction),
+		"required_pull_request_reviews": policyJSON(row.review),
+		"required_status_checks":        policyJSON(row.checks),
+	}, nil
+}
+
+func policyJSON(raw string) json.RawMessage {
+	if !configured(raw) {
+		return nil
+	}
+	return json.RawMessage(raw)
 }

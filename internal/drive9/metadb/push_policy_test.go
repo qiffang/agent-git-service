@@ -124,7 +124,7 @@ func (f *fake) policyRows(q string, args []driver.NamedValue) (driver.Rows, erro
 		if args[3].Value != "topic" {
 			f.t.Fatal("wrong branch")
 		}
-		if strings.HasPrefix(tc, "restrict") {
+		if strings.HasPrefix(tc, "restrict") || tc == "rest restrictions" {
 			return result(tc == "restrict enforced", false, false, false, `{"users":["another"]}`, "", "")
 		}
 		if tc == "org team" {
