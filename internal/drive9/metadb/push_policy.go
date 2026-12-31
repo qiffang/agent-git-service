@@ -3,6 +3,7 @@ package metadb
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -151,7 +152,8 @@ func validLogin(login string) bool {
 
 type ruleSpec struct {
 	Kind       string              `json:"type"`
-	Parameters *statusRequirements `json:"parameters"`
+	Raw        json.RawMessage     `json:"parameters"`
+	Parameters *statusRequirements `json:"-"`
 }
 type ruleSet struct {
 	patterns
@@ -175,14 +177,21 @@ func parseSet(target, enforcement, conditions, rules, def string) (ruleSet, erro
 	if err != nil || decodePolicy(rules, &s.rules) != nil {
 		return s, errState
 	}
-	for _, r := range s.rules {
+	for i := range s.rules {
+		r := &s.rules[i]
 		switch r.Kind {
-		case "creation", "update", "deletion", "non_fast_forward", "pull_request", "required_signatures":
-			if r.Parameters != nil {
+		case "creation", "update", "deletion", "non_fast_forward", "required_signatures":
+			if r.Raw != nil {
+				return s, errState
+			}
+		case "pull_request":
+			// Opaque merge policy never grants a direct push.
+			if len(r.Raw) > 0 && string(r.Raw) != "null" && r.Raw[0] != '{' {
 				return s, errState
 			}
 		case "required_status_checks":
-			if r.Parameters == nil {
+			r.Parameters = new(statusRequirements)
+			if decodePolicy(string(r.Raw), r.Parameters) != nil {
 				return s, errState
 			}
 			names, e := r.Parameters.contexts()

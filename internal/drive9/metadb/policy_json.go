@@ -49,6 +49,14 @@ func checkJSON(d *json.Decoder, depth int) error {
 				return errState
 			}
 			seen[k] = true
+			// A rule's parameters are decoded separately according to its type.
+			if depth == 1 && k == "parameters" {
+				var raw json.RawMessage
+				if d.Decode(&raw) != nil {
+					return errState
+				}
+				continue
+			}
 		}
 		if e := checkJSON(d, depth+1); e != nil {
 			return e
@@ -70,7 +78,7 @@ type actor struct {
 }
 
 func (a actors) match(who actor) (active, matched bool, err error) {
-	for _, names := range [][]string{a.Users, a.Teams, a.Apps} {
+	for _, names := range [][]string{a.Users, a.Apps} {
 		for _, name := range names {
 			if strings.TrimSpace(name) == "" {
 				return false, false, errState
@@ -84,6 +92,11 @@ func (a actors) match(who actor) (active, matched bool, err error) {
 		}
 	}
 	for _, team := range a.Teams {
+		team = strings.TrimSpace(team)
+		if team == "" {
+			continue
+		}
+		active = true
 		for _, slug := range who.teams {
 			if strings.EqualFold(slug, team) {
 				return active, true, nil

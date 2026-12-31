@@ -75,3 +75,34 @@ func TestLatestPassed(t *testing.T) {
 		t.Fatal("wrong status precedence")
 	}
 }
+
+func TestTeamWhitespace(t *testing.T) {
+	who := actor{teams: []string{"dev"}}
+	for _, tc := range []struct {
+		team          string
+		active, match bool
+	}{{" DEV ", true, true}, {"  ", false, false}, {" other ", true, false}} {
+		active, match, err := (actors{Teams: []string{"", tc.team}}).match(who)
+		if err != nil || active != tc.active || match != tc.match {
+			t.Fatal(tc, active, match, err)
+		}
+	}
+}
+
+func TestPullParameters(t *testing.T) {
+	const condition = `{"ref_name":{"include":["main"]}}`
+	for _, param := range []string{"", `,"parameters":null`, `,"parameters":{}`, `,"parameters":{"X-new":[null,{"a":1}]}`} {
+		s, e := parseSet("branch", "active", condition, `[{"type":"pull_request"`+param+`}]`, "main")
+		if e != nil || len(s.rules) != 1 || s.rules[0].Kind != "pull_request" || !s.matches("refs/heads/main") || s.matches("refs/heads/topic") {
+			t.Fatal(param, e)
+		}
+	}
+	for _, rule := range []string{`{"type":"pull_request","parameters":[]}`, `{"type":"pull_request","parameters":1}`, `{"type":"pull_request","parameters":false}`, `{"type":"pull_request","parameters":"{}"}`, `{"type":"pull_request","parameters":{},"parameters":null}`, `{"type":"creation","parameters":null}`, `{"type":"required_status_checks","parameters":null}`, `{"type":"required_status_checks","parameters":{"strict":true,"strict":false}}`} {
+		if _, e := parseSet("branch", "active", condition, "["+rule+"]", "main"); e == nil {
+			t.Fatal(rule)
+		}
+	}
+	if _, e := parseSet("branch", "active", condition, `[{"type":"required_status_checks","parameters":{"strict":true}}]`, "main"); e != nil {
+		t.Fatal(e)
+	}
+}
