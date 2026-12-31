@@ -228,7 +228,7 @@ func checkPlan(t *testing.T, ctx context.Context, db *sql.DB, mode, q string, wa
 		t.Fatal(err)
 	}
 	t.Log(q, plan, actual)
-	if q == dueWake || q == dueJobs {
+	if q == dueWakeSameTenant || q == dueWakeSameDue || q == dueWakeAfterDue || q == dueJobs {
 		if !validQueuePlan(q, args, plan, actual, wantRows) {
 			t.Fatalf("unexpected queue scan: %+v %+v", plan, actual)
 		}
@@ -1096,26 +1096,32 @@ func validQueuePlan(q string, args []any, plan []planStep, actual []actualStep, 
 	if len(plan) == 0 || len(plan) != len(actual) || actual[0].rows != want {
 		return false
 	}
-	var key, index, count string
+	index, count := "table:outbox_wakeup, index:due(", "count:32"
+	var span string
 	switch q {
-	case dueWake:
-		key = fmt.Sprintf("%v 1", args[0])
-		index = "table:outbox_wakeup, index:due("
-		count = "count:32"
+	case dueWakeSameTenant, dueWakeSameDue:
+		key := fmt.Sprintf("%v 1 %v", args[0], args[1])
+		if q == dueWakeSameTenant {
+			key += fmt.Sprintf(" %q", args[2])
+		}
+		span = fmt.Sprintf("range:(%s %q,%s +inf]", key, args[len(args)-1], key)
+	case dueWakeAfterDue:
+		span = fmt.Sprintf("range:(%v 1 %v,%v 1 %v]", args[0], args[1], args[0], args[2])
 	case dueJobs:
-		key = fmt.Sprintf("%q %q %q", args[0], args[1], args[2])
+		key := fmt.Sprintf("%q %q %q", args[0], args[1], args[2])
 		index = "table:ags_policy_coordinations, index:by_state_due("
 		count = "count:4"
+		span = fmt.Sprintf("range:[%s -inf,%s %v]", key, key, args[3])
 	default:
 		return false
 	}
-	upper := fmt.Sprintf("%s %v],keep order:true,", key, args[len(args)-1])
+	span += ",keep order:true,"
 	scan, limit := false, false
 	for i, s := range plan {
 		info := strings.ReplaceAll(s.info, ", ", ",")
 		switch {
 		case strings.Contains(s.op, "IndexRangeScan_"):
-			if scan || !strings.HasPrefix(s.object, index) || !strings.HasPrefix(info+",", "range:["+key+" -inf,"+upper) || strings.Contains(info, ",desc") || actual[i].rows < want || actual[i].rows > 64 || want == 0 && actual[i].rows != 0 {
+			if scan || !strings.HasPrefix(s.object, index) || !strings.HasPrefix(info+",", span) || strings.Contains(info, ",desc") || actual[i].rows < want || actual[i].rows > 64 || want == 0 && actual[i].rows != 0 {
 				return false
 			}
 			scan = true
@@ -1173,15 +1179,17 @@ func TestTiDBPolicyQueuePlans(t *testing.T) {
 		if now == 100 {
 			n = 1
 		}
-		checkPlan(t, ctx, db, "EXPLAIN ANALYZE ", dueWake, 32*n, bucket, now)
+		checkPlan(t, ctx, db, "EXPLAIN ANALYZE ", dueWakeAfterDue, 32*n, bucket, -1, now)
+		checkPlan(t, ctx, db, "EXPLAIN ANALYZE ", dueWakeSameTenant, 32*n, bucket, now, tenant, "a")
+		checkPlan(t, ctx, db, "EXPLAIN ANALYZE ", dueWakeSameDue, 32*n, bucket, now, "a")
 		checkPlan(t, ctx, db, "EXPLAIN ANALYZE ", dueJobs, 4*n, tenant, "busy", "pending", now)
 	}
 }
 
 func TestQueuePlanShape(t *testing.T) {
-	plan := []planStep{{op: "Limit_1", info: "count:32"}, {op: "IndexRangeScan_2", object: "table:outbox_wakeup, index:due(bucket, has_pending, next_due, tenant_id, fs_id)", info: "range:[27 1 -inf,27 1 100], keep order:true"}}
+	plan := []planStep{{op: "Limit_1", info: "count:32"}, {op: "IndexRangeScan_2", object: "table:outbox_wakeup, index:due(bucket, has_pending, next_due, tenant_id, fs_id)", info: "range:(27 1 -1,27 1 100], keep order:true"}}
 	actual := []actualStep{{rows: 32}, {rows: 64}}
-	if !validQueuePlan(dueWake, []any{27, 100}, plan, actual, 32) || validQueuePlan(dueWake, []any{27, 99}, plan, actual, 32) || validQueuePlan(dueWake, []any{28, 100}, plan, actual, 32) {
+	if !validQueuePlan(dueWakeAfterDue, []any{27, -1, 100}, plan, actual, 32) || validQueuePlan(dueWakeAfterDue, []any{27, -1, 99}, plan, actual, 32) || validQueuePlan(dueWakeAfterDue, []any{28, -1, 100}, plan, actual, 32) {
 		t.Fatal("wake range")
 	}
 	plan[0].info = "count:4"

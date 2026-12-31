@@ -20,6 +20,7 @@ import (
 
 // Scripted driver exercises database/sql's prepare and transaction path.
 type fake struct {
+	wakes                                                                                 []wakeKey
 	job                                                                                   *jobRows
 	owner                                                                                 *ownerRows
 	ownerTx                                                                               ownerRows
@@ -166,6 +167,9 @@ func (r *row) Next(dst []driver.Value) error {
 func (s *stmt) QueryContext(_ context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	f := s.f
 	f.queries++
+	if f.wakes != nil {
+		return f.wakePage(s.q, args), nil
+	}
 	if f.job != nil && s.q != isolation {
 		return f.job.read(s.q)
 	}
@@ -185,8 +189,8 @@ func (s *stmt) QueryContext(_ context.Context, args []driver.NamedValue) (driver
 		if f.fail == "invalid job" {
 			r.data[1] = int64(0)
 		}
-	case dueWake:
-		r.data = []driver.Value{"t", "ws"}
+	case dueWakeAfterDue:
+		r.data = []driver.Value{"t", "ws", int64(1)}
 	case lockChange:
 		r.data = []driver.Value{7, false, 3, false}
 		r.done = f.fail != "conflict"

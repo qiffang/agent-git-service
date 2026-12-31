@@ -88,7 +88,7 @@ func (l accepting) Accept() (net.Conn, error) {
 }
 
 func TestServe(t *testing.T) {
-	for _, mode := range []string{"clean", "failed stop", "blocked close", "timeout", "serve error", "drain"} {
+	for _, mode := range []string{"clean", "blocked worker", "failed stop", "blocked close", "timeout", "serve error", "drain"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			r := native.Resources{MemoryBytes: 1, Processes: 1, FileDescriptors: 1, TmpBytes: 1, BytesPerSecond: 1}
@@ -121,8 +121,19 @@ func TestServe(t *testing.T) {
 			var count atomic.Int32
 			block := make(chan struct{})
 			defer close(block)
+			var exited atomic.Bool
+			worker := func(ctx context.Context) {
+				<-ctx.Done()
+				if mode == "blocked worker" {
+					<-block
+				}
+				exited.Store(true)
+			}
 			next := func(want int32) closer {
 				return func() error {
+					if !exited.Load() {
+						t.Error("closed before worker exit")
+					}
 					if count.Add(1) != want {
 						t.Error("close order")
 					}
@@ -133,13 +144,13 @@ func TestServe(t *testing.T) {
 				}
 			}
 			grace := 2 * time.Second
-			if mode == "timeout" || mode == "blocked close" {
+			if mode == "timeout" || mode == "blocked close" || mode == "blocked worker" {
 				grace = 150 * time.Millisecond
 			}
 			ready := make(chan struct{})
 			result := make(chan int, 1)
 			go func() {
-				result <- serve(ctx, accepting{lis, ready}, grpc.NewServer(), p, next(1), next(2), next(3), grace)
+				result <- serve(ctx, accepting{lis, ready}, grpc.NewServer(), p, next(1), next(2), next(3), grace, worker)
 			}()
 			if mode != "serve error" {
 				<-ready
@@ -158,6 +169,10 @@ func TestServe(t *testing.T) {
 			select {
 			case code := <-result:
 				switch mode {
+				case "blocked worker":
+					if code != 1 || count.Load() != 0 {
+						t.Fatal(code, count.Load())
+					}
 				case "timeout":
 					if code != 1 || count.Load() != 0 {
 						t.Fatal(code, count.Load())

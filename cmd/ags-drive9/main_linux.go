@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
 	"github.com/ngaut/agent-git-service/internal/drive9/metadb"
 	"github.com/ngaut/agent-git-service/internal/drive9/native"
@@ -69,7 +70,10 @@ func run(ctx context.Context) int {
 		store.Close()
 		return 1
 	}
-	return serve(ctx, lis, ep.Listener, pool, ep.Backend, store, parent, 35*time.Second)
+	worker := func(ctx context.Context) {
+		store.RunPolicyWorker(ctx, c.poll, ep.Gateway, pb.NewDrive9GitBackendClient(ep.Backend))
+	}
+	return serve(ctx, lis, ep.Listener, pool, ep.Backend, store, parent, 35*time.Second, worker)
 }
 
 func endpoints(c config, store *metadb.Store, parent *os.File) (*native.Pool, *gateway.Endpoints, error) {
@@ -88,7 +92,10 @@ func endpoints(c config, store *metadb.Store, parent *os.File) (*native.Pool, *g
 	return pool, ep, err
 }
 
-func serve(ctx context.Context, lis net.Listener, s *grpc.Server, pool *native.Pool, backend, store, parent io.Closer, grace time.Duration) int {
+func serve(ctx context.Context, lis net.Listener, s *grpc.Server, pool *native.Pool, backend, store, parent io.Closer, grace time.Duration, worker func(context.Context)) int {
+	workerCtx, stopWorker := context.WithCancel(ctx)
+	exited := make(chan struct{})
+	go func() { worker(workerCtx); close(exited) }()
 	served := make(chan error, 1)
 	go func() { served <- s.Serve(lis) }()
 	var serveErr error
@@ -99,6 +106,7 @@ func serve(ctx context.Context, lis net.Listener, s *grpc.Server, pool *native.P
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), grace)
 	defer cancel()
+	stopWorker()
 	pool.Drain()
 	stopped := make(chan struct{})
 	go func() { s.GracefulStop(); close(stopped) }()
@@ -112,6 +120,11 @@ func serve(ctx context.Context, lis net.Listener, s *grpc.Server, pool *native.P
 	}
 	drained, err := pool.Shutdown(shutdown)
 	if !drained {
+		return 1
+	}
+	select {
+	case <-exited:
+	case <-shutdown.Done():
 		return 1
 	}
 	closed := make(chan error, 1)

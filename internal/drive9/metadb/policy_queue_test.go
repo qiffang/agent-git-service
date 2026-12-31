@@ -10,11 +10,11 @@ func TestPolicyQueue(t *testing.T) {
 	s.scheduler = sql.OpenDB(wakeConnector{f})
 	k := scope{"t", "ws"}
 	bucket := uint8(bucketFor(k))
-	keys, err := s.dueWorkspaces(t.Context(), bucket, 99)
-	if err != nil || len(keys) != 1 || keys[0] != k {
+	keys, err := s.dueWorkspaces(t.Context(), bucket, 99, wakeKey{})
+	if err != nil || len(keys) != 1 || keys[0].scope != k {
 		t.Fatal(keys, err)
 	}
-	if _, err := s.dueWorkspaces(t.Context(), bucket^1, 99); err != errState {
+	if _, err := s.dueWorkspaces(t.Context(), bucket^1, 99, wakeKey{}); err != errState {
 		t.Fatal(err)
 	}
 	jobs, err := s.duePolicies(t.Context(), k, 99)
