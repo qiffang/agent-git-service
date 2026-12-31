@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/go-git/go-billy/v5/memfs"
@@ -123,7 +124,7 @@ func TestRefWriteStream(t *testing.T) {
 		mode, method, body string
 		want               int32
 	}{
-		{"archived", "PATCH", "[]", 403}, {"disabled", "POST", "{}", 403}, {"busy", "DELETE", "", 409}, {"denied", "POST", "{}", 404},
+		{"delete", "DELETE", "", 204}, {"default", "DELETE", "", 422}, {"missing", "DELETE", "", 404}, {"archived", "PATCH", "[]", 403}, {"disabled", "POST", "{}", 403}, {"busy", "DELETE", "", 409}, {"denied", "POST", "{}", 404},
 		{"syntax", "PATCH", "[]", 400}, {"bad name", "POST", "{}", 422}, {"delete body", "DELETE", "{}", 400}, {"readonly", "DELETE", "", 403},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
@@ -156,7 +157,10 @@ func TestRefWriteStream(t *testing.T) {
 			}
 			st.HttpRequest = &pb.HttpRequestMeta{Method: tc.method, Path: path, HasBody: tc.body != "", ContentLength: int64(len(tc.body))}
 			st.Principal.WorkspaceReadOnly = tc.mode == "readonly"
-			w := signedStream(t, st, key, false)
+			if tc.mode == "default" {
+				f.owner.businessBranch = "refs/heads/topic"
+			}
+			w := &refStream{discoveryStream: signedStream(t, st, key, false), missing: tc.mode == "missing"}
 			w.requestBody = tc.body
 			if tc.mode == "busy" {
 				w.bindError = "ERR_REPO_WRITE_BUSY"
@@ -167,9 +171,69 @@ func TestRefWriteStream(t *testing.T) {
 			if err := ep.Gateway.Handle(w); err != nil || w.status != tc.want || w.finished == st.Principal.WorkspaceReadOnly {
 				t.Fatal(err, w.status, w.finished)
 			}
+			if w.published != (tc.mode == "delete") {
+				t.Fatal("publication", tc.mode, w.published)
+			}
 			if !st.Principal.WorkspaceReadOnly && (w.binds != 1 || w.bind.Mode != pb.AccessMode_ACCESS_MODE_READ_WRITE) {
 				t.Fatal(w.bind)
 			}
 		})
 	}
+}
+
+type refStream struct {
+	*discoveryStream
+	missing, published bool
+	data               string
+}
+
+func (w *refStream) Send(frame *pb.AGSFrame) error {
+	q := frame.GetFsRequest()
+	if q == nil {
+		return w.discoveryStream.Send(frame)
+	}
+	resp := &pb.FsResponse{ReqSeq: q.ReqSeq, MutSeq: q.MutSeq}
+	const ref = "refs/heads/topic"
+	oid := strings.Repeat("2", 40)
+	switch {
+	case q.GetOpen() != nil:
+		switch q.GetOpen().RelPath {
+		case "HEAD":
+			w.data = "ref: " + ref + "\n"
+		case ref:
+			w.data = oid + "\n"
+		default:
+			w.data = ""
+		}
+		if w.data == "" || w.missing && q.GetOpen().RelPath == ref {
+			resp.Errno = int32(syscall.ENOENT)
+		} else {
+			resp.HandleId = 1
+		}
+	case q.GetReadAt() != nil:
+		resp.Data = []byte(w.data)
+		resp.Eof = true
+	case q.GetClose() != nil:
+	case q.GetStat() != nil:
+		if q.GetStat().RelPath == "HEAD" || q.GetStat().RelPath == ref && !w.missing {
+			resp.Attr = &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_FILE, Size: 41}
+		} else {
+			resp.Errno = int32(syscall.ENOENT)
+		}
+	case q.GetPublishRefs() != nil:
+		p := q.GetPublishRefs()
+		if w.published || !p.Atomic || p.Source != "go_commit" || len(p.Updates) != 1 {
+			return gateway.ErrProtocol
+		}
+		u := p.Updates[0]
+		if u.RefName != ref || u.NewOid != zeroOID || u.OldOid != oid || !u.AllowNonFf {
+			return gateway.ErrProtocol
+		}
+		w.published = true
+		resp.RefStatuses = []*pb.RefPublishStatus{{RefName: ref, Ok: true, CommittedOid: zeroOID}}
+	default:
+		return gateway.ErrProtocol
+	}
+	w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_FsResponse{FsResponse: resp}}
+	return nil
 }
