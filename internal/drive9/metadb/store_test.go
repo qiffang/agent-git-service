@@ -347,6 +347,7 @@ func TestGuard(t *testing.T) {
 			offset int
 			args   []any
 		}{
+			{listRepos, true, 0, []any{"t", "ws", 9, false, "demo", 30}}, {scopedRepo, true, 0, []any{"t", "ws", 9, "demo"}},
 			{userQuery, true, 0, []any{"t", "ws", 1}},
 			{repoQuery, true, 0, []any{"t", "ws", 1}},
 			{collabQuery, true, 0, []any{"t", "ws", 1, 2}},
@@ -421,13 +422,13 @@ func TestOpenSettings(t *testing.T) {
 }
 
 func TestAuditShape(t *testing.T) {
-	for _, q := range []string{userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, retryRepo, finishRepo, ownerSpace, lockOwner, insertSubject, insertOwner, incrementSequence, gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
+	for _, q := range []string{listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, retryRepo, finishRepo, ownerSpace, lockOwner, insertSubject, insertOwner, incrementSequence, gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
 		if audit(q) != nil {
 			t.Error(q)
 		}
 	}
 	for _, q := range []string{
-		strings.Replace(gate, "auth_epoch", "?", 1),
+		listRepos + " OFFSET ?", strings.Replace(listRepos, "name>?", "name>=?", 1), strings.Replace(gate, "auth_epoch", "?", 1),
 		strings.Replace(gate, "auth_epoch", "(SELECT user_id FROM ags_subjects)", 1),
 		strings.Replace(gate, "perm_gates", "(SELECT * FROM perm_gates) AS x", 1),
 		strings.Replace(gate, "perm_gates", "perm_gates JOIN ags_sessions ON 1=1", 1),

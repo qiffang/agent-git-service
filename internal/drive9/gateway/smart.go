@@ -10,7 +10,7 @@ import (
 
 var baseName = regexp.MustCompile("^[a-z0-9][a-z0-9._-]{0,62}$")
 
-func canonicalBase(name string) bool {
+func CanonicalRepoName(name string) bool {
 	return baseName.MatchString(name) && !strings.Contains(name, "..") && !strings.HasSuffix(name, ".") && !strings.HasSuffix(name, ".git") && !strings.HasSuffix(name, ".wiki")
 }
 
@@ -29,7 +29,7 @@ func ParseSmart(start *pb.SessionStart) (SmartRequest, error) {
 	tail, ok := strings.CutPrefix(h.Path, "/"+p.Space+"/")
 	name, endpoint, found := strings.Cut(tail, "/")
 	repo, suffix := strings.CutSuffix(name, ".git")
-	if !ok || !found || !suffix || !canonicalBase(repo) || p.ScopedRepoName != "" && p.ScopedRepoName != repo || !slices.Contains(p.AllowedActions, "read") {
+	if !ok || !found || !suffix || !CanonicalRepoName(repo) || p.ScopedRepoName != "" && p.ScopedRepoName != repo || !slices.Contains(p.AllowedActions, "read") {
 		return SmartRequest{}, ErrDenied
 	}
 	r := SmartRequest{Space: p.Space, Repo: repo}

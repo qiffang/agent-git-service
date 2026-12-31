@@ -109,7 +109,7 @@ func audit(q string) error {
 	var ok bool
 	switch n := node.(type) {
 	case *ast.SelectStmt:
-		if !singleTable(n.From) || n.With != nil || n.Having != nil || n.GroupBy != nil || (n.OrderBy != nil || n.Limit != nil) && q != statusQuery && q != runQuery || n.SelectIntoOpt != nil || len(n.WindowSpecs) != 0 || n.Fields == nil {
+		if !singleTable(n.From) || n.With != nil || n.Having != nil || n.GroupBy != nil || (n.OrderBy != nil || n.Limit != nil) && q != statusQuery && q != runQuery && q != listRepos || n.SelectIntoOpt != nil || len(n.WindowSpecs) != 0 || n.Fields == nil {
 			return errScope
 		}
 		for _, f := range n.Fields.Fields {
@@ -118,7 +118,16 @@ func audit(q string) error {
 				return errScope
 			}
 		}
-		names, ok = keys(n.Where)
+		where := n.Where
+		if q == listRepos {
+			// Only the exact cursor template may have a trailing name range.
+			and, valid := where.(*ast.BinaryOperationExpr)
+			if !valid || and.Op != opcode.LogicAnd {
+				return errScope
+			}
+			where = and.L
+		}
+		names, ok = keys(where)
 	case *ast.UpdateStmt:
 		if !singleTable(n.TableRefs) || n.MultipleTable || n.With != nil || n.Order != nil || n.Limit != nil || len(n.List) != updateOffset(q) {
 			return errScope
@@ -238,7 +247,7 @@ func (c *connection) PrepareContext(ctx context.Context, q string) (driver.Stmt,
 		return nil, errScope
 	}
 	switch q {
-	case userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, finishRepo, retryRepo, ownerSpace, lockOwner, insertOwner, insertSubject, incrementSequence, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt, isolation, gate, lockGate, advance, change, record, claim, pinned, mapping:
+	case listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, finishRepo, retryRepo, ownerSpace, lockOwner, insertOwner, insertSubject, incrementSequence, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt, isolation, gate, lockGate, advance, change, record, claim, pinned, mapping:
 	default:
 		return nil, errScope
 	}
@@ -273,6 +282,12 @@ func (s *statement) valid(ctx context.Context, args []driver.NamedValue, write b
 	}
 	if s.q == isolation {
 		return true
+	}
+	if s.q == listRepos {
+		size, ok := args[5].Value.(int64)
+		if !ok || size < 1 || size > 100 || args[3].Value != false {
+			return false
+		}
 	}
 	i := updateOffset(s.q)
 	return args[i].Value == k.tenant && args[i+1].Value == k.fs

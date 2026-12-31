@@ -59,7 +59,7 @@ func ParseREST(method, path string) (RESTRequest, error) {
 	if tail, ok := strings.CutPrefix(path, "/api/v3/repos/"); ok {
 		owner, rest, found := strings.Cut(tail, "/")
 		repo, suffix, more := strings.Cut(rest, "/")
-		if !found || !validPart(owner) || !canonicalBase(repo) || more && suffix == "" {
+		if !found || !validPart(owner) || !CanonicalRepoName(repo) || more && suffix == "" {
 			return RESTRequest{}, ErrNotFound
 		}
 		r.Owner, r.Repo = owner, repo

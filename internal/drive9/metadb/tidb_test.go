@@ -55,6 +55,7 @@ func TestTiDBAdmission(t *testing.T) {
 			q    string
 			args []any
 		}{
+			{scopedRepo, []any{k.tenant, fs, 1, "demo"}},
 			{lookupRepo, []any{k.tenant, fs, "gs1", "demo"}},
 			{finishRepo, []any{true, k.tenant, fs, "gs1", "demo", 1, 11, "create:op", false}},
 			{retryRepo, []any{"create:retry", k.tenant, fs, "gs1", "demo", 1, 11, "create:op", false}},
@@ -227,6 +228,12 @@ func checkPlan(t *testing.T, ctx context.Context, db *sql.DB, mode, q string, wa
 		t.Fatal(err)
 	}
 	t.Log(q, plan, actual)
+	if q == listRepos {
+		if !validRepoPlan(args, plan, actual, wantRows) {
+			t.Fatalf("unexpected owner page plan: %+v %+v", plan, actual)
+		}
+		return
+	}
 	if wantRows >= 0 && !validLatestRows(actual, wantRows) {
 		t.Fatalf("unexpected ordered limit execution: %+v, want %d", actual, wantRows)
 	}
@@ -651,7 +658,26 @@ func testTiDBCreation(t *testing.T, kind string) {
 		if uid <= 1 {
 			return errState
 		}
-		_, err := (policyRead{tx, k, 2}).repoJSON(ctx, readTarget{id: 2, owner: uid, space: "gs2", name: "demo"}, "https://host/git/gs2")
+		q := policyRead{tx, k, 2}
+		target := readTarget{id: 2, owner: uid, space: "gs2", name: "demo"}
+		const base = "https://host/git/gs2"
+		for _, filter := range []readTarget{target, {owner: uid, space: "gs2"}} {
+			page, e := q.repoPage(ctx, filter, base, "", 30)
+			if e != nil {
+				return e
+			}
+			if len(page) != 1 || page[0].(map[string]any)["id"] != int64(2) || page[0].(map[string]any)["clone_url"] != base+"/demo.git" {
+				return errState
+			}
+			page, e = q.repoPage(ctx, filter, base, "demo", 30)
+			if e != nil {
+				return e
+			}
+			if len(page) != 0 {
+				return errState
+			}
+		}
+		_, err := q.repoJSON(ctx, target, base)
 		return err
 	})
 	if err != nil {
@@ -730,5 +756,90 @@ func TestTiDBTenantEpochIsolation(t *testing.T) {
 		if d.current.ready != (d == b) {
 			t.Fatal("unexpected repository state", d.current.ready)
 		}
+	}
+}
+
+func validRepoPlan(args []any, plan []planStep, actual []actualStep, want int) bool {
+	if len(plan) == 0 || len(plan) != len(actual) || actual[0].rows != want {
+		return false
+	}
+	prefix := fmt.Sprintf("%q %q %v 0", args[0], args[1], args[2])
+	span := fmt.Sprintf("range:(%s %q,%s +inf],keep order:true", prefix, args[4], prefix)
+	scan, limit := false, false
+	for i, s := range plan {
+		info := strings.ReplaceAll(s.info, ", ", ",")
+		switch {
+		case strings.Contains(s.op, "Sort"), strings.Contains(s.op, "TopN"), strings.Contains(s.op, "Selection"):
+			return false
+		case strings.Contains(s.op, "Limit_"):
+			count := fmt.Sprintf("count:%v", args[5])
+			if info != count && info != "offset:0,"+count || actual[i].rows != want {
+				return false
+			}
+			limit = true
+		case strings.Contains(s.op, "IndexRangeScan_"):
+			if scan || !strings.Contains(s.object, "table:repositories, index:by_owner_active_name(") || !strings.HasPrefix(info+",", span+",") || strings.Contains(info, ",desc") {
+				return false
+			}
+			scan = true
+			if actual[i].rows < want || actual[i].rows > 100 || want == 0 && actual[i].rows != 0 {
+				return false
+			}
+		case strings.Contains(s.op, "TableRowIDScan_"):
+			if actual[i].rows != want {
+				return false
+			}
+		case strings.Contains(s.op, "Scan"):
+			return false
+		}
+	}
+	return scan && limit
+}
+
+func TestTiDBRepoPagePlan(t *testing.T) {
+	dsn := os.Getenv("DRIVE9_AGS_ISOLATED_TEST_DSN")
+	if dsn == "" {
+		t.Skip("isolated TiDB fixture required")
+	}
+	db, e := sql.Open("mysql", dsn)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	tenant := "fixture-" + uuid.NewString()
+	var args []any
+	for i := 1; i <= 512; i++ {
+		name := fmt.Sprintf("repo%04d", i)
+		args = append(args, tenant, "ws", i, 1, name, "owner-gs1/"+name, "main", false, i%2 == 0)
+	}
+	const insert = "INSERT INTO repositories (tenant_id,fs_id,id,owner_id,name,full_name,default_branch,archived,disabled) VALUES "
+	if _, e = db.ExecContext(ctx, insert+strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?,?,?),", 512), ","), args...); e != nil {
+		t.Fatal(e)
+	}
+	for after, want := range map[string]int{"repo0001": 30, "repo0512": 0} {
+		checkPlan(t, ctx, db, "EXPLAIN ANALYZE ", listRepos, want, tenant, "ws", 1, false, after, 30)
+	}
+}
+
+func TestRepoPlanShape(t *testing.T) {
+	args := []any{"tenant", "ws", 1, false, "before", 30}
+	limit := planStep{op: "Limit_1", info: "count:30"}
+	scan := planStep{op: "IndexRangeScan_2", object: "table:repositories, index:by_owner_active_name(tenant_id, fs_id, owner_id, disabled, name)", info: `range:("tenant" "ws" 1 0 "before","tenant" "ws" 1 0 +inf], keep order:true`}
+	actual := []actualStep{{rows: 30}, {rows: 64}}
+	if !validRepoPlan(args, []planStep{limit, scan}, actual, 30) {
+		t.Fatal("valid page")
+	}
+	for _, bad := range []string{"before", " 0 ", "keep order:true"} {
+		s := scan
+		s.info = strings.Replace(s.info, bad, "", 1)
+		if validRepoPlan(args, []planStep{limit, s}, actual, 30) {
+			t.Fatal(bad)
+		}
+	}
+	actual[1].rows = 101
+	if validRepoPlan(args, []planStep{limit, scan}, actual, 30) {
+		t.Fatal("unbounded scan")
 	}
 }

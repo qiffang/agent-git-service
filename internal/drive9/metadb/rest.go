@@ -60,19 +60,23 @@ func (t readTarget) ResolveRepository(_ context.Context, s *pb.SessionStart, _ u
 }
 
 func (q policyRead) repoJSON(ctx context.Context, t readTarget, base string) (any, error) {
-	u, err := url.Parse(base)
-	if err != nil || u.Hostname() == "" || u.ForceQuery || strings.Contains(base, "#") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" {
-		return nil, gateway.ErrProtocol
-	}
 	var id int64
 	var stored, full, branch string
 	var archived, disabled bool
-	if err = q.row(ctx, repoQuery, q.repo).Scan(&id, &stored, &full, &branch, &archived, &disabled); err != nil {
+	if err := q.row(ctx, repoQuery, q.repo).Scan(&id, &stored, &full, &branch, &archived, &disabled); err != nil {
 		return nil, err
 	}
 	login, err := q.actorLogin(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	return t.render(base, login, id, stored, full, branch, archived, disabled)
+}
+
+func (t readTarget) render(base, login string, id int64, stored, full, branch string, archived, disabled bool) (any, error) {
+	u, err := url.Parse(base)
+	if err != nil || u.Hostname() == "" || u.ForceQuery || strings.Contains(base, "#") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && u.Scheme != "http" {
+		return nil, gateway.ErrProtocol
 	}
 	branch, err = defaultShort(branch)
 	if err != nil || login != "owner-"+t.space || stored != t.name || full != login+"/"+t.name || id <= 0 || id != t.owner {
@@ -81,7 +85,7 @@ func (q policyRead) repoJSON(ctx context.Context, t readTarget, base string) (an
 	if disabled {
 		return nil, gateway.ErrDenied
 	}
-	return map[string]any{"id": q.repo, "name": t.name, "full_name": full, "private": true, "default_branch": branch, "archived": archived, "disabled": disabled, "owner": map[string]any{"id": id, "login": login, "type": "User"}, "clone_url": strings.TrimRight(base, "/") + "/" + t.name + ".git"}, nil
+	return map[string]any{"id": t.id, "name": t.name, "full_name": full, "private": true, "default_branch": branch, "archived": archived, "disabled": disabled, "owner": map[string]any{"id": id, "login": login, "type": "User"}, "clone_url": strings.TrimRight(base, "/") + "/" + t.name + ".git"}, nil
 }
 
 func (a *Authority) readREST(ctx context.Context, op *gateway.Operation, r gateway.RESTRequest) error {

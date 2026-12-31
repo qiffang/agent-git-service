@@ -32,6 +32,11 @@ type ownerRows struct {
 func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) {
 	d := &f.ownerTx
 	switch q {
+	case listRepos, scopedRepo:
+		if a[2].Value != int64(9) || q == scopedRepo && a[3].Value != "demo" {
+			f.t.Fatal("unexpected repository scope")
+		}
+		return &row{data: []driver.Value{int64(10), "demo", "owner-gs1/demo", "main", false, f.fail == "disabled"}, done: f.fail == "empty" || q == listRepos && a[4].Value.(string) >= "demo"}, nil
 	case userQuery, repoQuery, orgQuery, collabQuery, membersQuery, teamQuery, grantQuery, rulesQuery, branchQuery, statusQuery, runQuery:
 		return f.policyRows(q, a)
 	case lockUser:
