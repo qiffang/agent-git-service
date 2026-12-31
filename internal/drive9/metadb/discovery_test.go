@@ -202,18 +202,19 @@ func TestSmartReadyRepository(t *testing.T) {
 }
 
 func TestRegisterBusinessRepository(t *testing.T) {
-	for _, tc := range []string{"new", "existing", "conflict", "missing user", "invalid login"} {
+	for _, tc := range []string{"new", "existing", "conflict", "missing user", "invalid login", "wrong space"} {
 		t.Run(tc, func(t *testing.T) {
 			d, f, start, b := creationSetup(t)
 			if f.owner.login != "owner-gs1" {
 				t.Fatal(f.owner.login)
 			}
-			f.owner.login = "alice"
 			f.owner.repo = reservation{id: 10, op: b.expected}
 			b.outcome = pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED
 			switch tc {
 			case "existing":
-				f.owner.fullName = "alice/demo"
+				f.owner.fullName = "owner-gs1/demo"
+			case "wrong space":
+				f.owner.login = "owner-gs2"
 			case "conflict":
 				f.owner.fullName = "other/demo"
 			case "missing user":
@@ -224,7 +225,7 @@ func TestRegisterBusinessRepository(t *testing.T) {
 			before := *f.owner
 			req, err := d.ResolveRepository(t.Context(), start, 7, 1)
 			if tc == "new" || tc == "existing" {
-				if err != nil || req == nil || !f.owner.repo.ready || f.owner.fullName != "alice/demo" {
+				if err != nil || req == nil || !f.owner.repo.ready || f.owner.fullName != "owner-gs1/demo" {
 					t.Fatal(req, err, f.owner)
 				}
 			} else if err == nil || req != nil || *f.owner != before {

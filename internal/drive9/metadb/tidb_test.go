@@ -615,6 +615,48 @@ func testTiDBCreation(t *testing.T, kind string) {
 			t.Fatal(e)
 		}
 	}
+	// The same wire owner must be able to finish an identically named
+	// repository in a second space without taking over the first owner.
+	next := makeStart("d")
+	next.Principal.Space = "gs2"
+	next.HttpRequest.Path = "/gs2/demo.git/info/refs"
+	a := replicas[1]
+	epoch, err := a.Admit(ctx, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, err := gateway.OwnerDiscovery(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := scope{tenant, "ws"}
+	d := &discovery{a: a, start: next, epoch: epoch, k: k, route: route}
+	if err = d.reserve(ctx); err != nil || !d.creating || d.current.id != 2 {
+		t.Fatal(d.current, err)
+	}
+	if err = d.transition(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = replicas[0].Check(ctx, next, epoch); err != nil {
+		t.Fatal(err)
+	}
+	if err = replicas[1].Check(ctx, starts[0], 1); err != nil {
+		t.Fatal(err)
+	}
+	err = a.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
+		var uid int64
+		if err := tx.QueryRowContext(ctx, mapping, tenant, k.fs, "workspace_owner", "drive9_owner:ws:gs2", 3).Scan(&uid); err != nil {
+			return err
+		}
+		if uid <= 1 {
+			return errState
+		}
+		_, err := (policyRead{tx, k, 2}).repoJSON(ctx, readTarget{id: 2, owner: uid, space: "gs2", name: "demo"}, "https://host/git/gs2")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Both tenants deliberately reuse the FS, principal, repository, session and

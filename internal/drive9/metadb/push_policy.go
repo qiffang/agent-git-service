@@ -35,7 +35,7 @@ func (p pushPolicy) AuthorizeEnrollment(ctx context.Context, s *pb.SessionStart,
 }
 
 func (p pushPolicy) AuthorizeRefs(ctx context.Context, s *pb.SessionStart, epoch uint64, repo, source string, updates []receive.Update) (map[receive.Update]gateway.RefDecision, error) {
-	sub, err := gateway.ForegroundSubject(s)
+	sub, err := localSubject(s)
 	if err != nil {
 		return nil, err
 	}

@@ -52,7 +52,7 @@ func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) 
 		}
 		return &row{data: []driver.Value{d.owner, d.enabled, 3 + d.genOffset}, done: d.owner == 0}, nil
 	case mapping:
-		if d.subjectType != "" && d.subjectType != "workspace_owner" && a[2].Value == "workspace_owner" && a[3].Value == "drive9_owner:ws" {
+		if d.subjectType != "" && d.subjectType != "workspace_owner" && a[2].Value == "workspace_owner" && a[3].Value == "drive9_owner:ws:gs1" {
 			return &row{data: []driver.Value{d.ownerMapping}, done: d.ownerMapping == 0}, nil
 		}
 		// Replay the initial miss seen by the other shard before the winner committed.
@@ -62,7 +62,7 @@ func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) 
 		}
 		kind, id := d.subjectType, d.subjectID
 		if kind == "" {
-			kind, id = "workspace_owner", "drive9_owner:ws"
+			kind, id = "workspace_owner", "drive9_owner:ws:gs1"
 		}
 		if a[2].Value != kind || a[3].Value != id {
 			f.t.Fatal("subject")
@@ -154,6 +154,9 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 		d.owner = a[4].Value.(int64)
 		d.enabled = a[5].Value.(bool)
 	case claim:
+		if a[8].Value == "workspace_owner" && a[9].Value != "drive9_owner:ws:gs1" {
+			f.t.Fatal("unscoped claim")
+		}
 		if d.user != 0 && d.subjectType != "" {
 			expected = d.user
 		}
@@ -169,7 +172,7 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 			if f.fail == "owner subject" {
 				return nil, io.EOF
 			}
-			if a[3].Value != "drive9_owner:ws" || a[4].Value != d.owner {
+			if a[3].Value != "drive9_owner:ws:gs1" || a[4].Value != d.owner {
 				return nil, errState
 			}
 			d.ownerMapping = d.owner
@@ -213,7 +216,7 @@ func (p *enrollmentPolicy) AuthorizeEnrollment(_ context.Context, s *pb.SessionS
 		p.owner.next = 10
 		p.owner.owner = 9
 		p.owner.user = 9
-		p.owner.login = "existing"
+		p.owner.login = "owner-gs1"
 		p.owner.enabled = true
 	}
 	return nil
@@ -238,7 +241,7 @@ func TestOwnerEnrollment(t *testing.T) {
 			if name == "existing user" {
 				d.next = 10
 				d.user = 9
-				d.login = "existing"
+				d.login = "owner-gs1"
 			}
 			if epoch, e := a.Admit(t.Context(), r); e != nil || epoch != 7 || d.owner != 9 || d.user != 9 || !d.enabled || d.next != 10 {
 				t.Fatal(epoch, e, d)
@@ -474,5 +477,20 @@ func TestFirstKeyCreation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestLocalOwnerSubjectBySpace(t *testing.T) {
+	s := ownerStart()
+	for _, space := range []string{"gs2", "gs3"} {
+		s.Principal.Space = space
+		sub, e := localSubject(s)
+		if e != nil || sub.ID != "drive9_owner:ws:"+space || s.Principal.SubjectId != "drive9_owner:ws" {
+			t.Fatal(sub, e)
+		}
+	}
+	s.Principal.SubjectId += ":gs3"
+	if _, e := localSubject(s); e == nil {
+		t.Fatal("unexpected local id on wire")
 	}
 }

@@ -189,7 +189,7 @@ func (a *Authority) Check(ctx context.Context, start *pb.SessionStart, epoch uin
 }
 
 func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected uint64, admit bool) (uint64, error) {
-	sub, e := gateway.ForegroundSubject(start)
+	sub, e := localSubject(start)
 	if e != nil {
 		return 0, e
 	}
@@ -239,7 +239,7 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 			if epoch != enrollmentEpoch || start.Limits.DeadlineUnixMs <= time.Now().UnixMilli() {
 				return gateway.ErrDenied
 			}
-			owner, newOwner, e = reserveOwner(ctx, tx, k, workspaceOwner(k), start.Principal.Space, v.generation)
+			owner, newOwner, e = reserveOwner(ctx, tx, k, workspaceOwner(k, start.Principal.Space), start.Principal.Space, v.generation)
 			if e != nil {
 				return e
 			}
@@ -295,7 +295,7 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 			e = exactlyOne(tx.ExecContext(ctx, insertSubject, k.tenant, k.fs, sub.Type, sub.ID, user, v.generation))
 		}
 		if e == nil && newOwner && sub.Type != "workspace_owner" {
-			o := workspaceOwner(k)
+			o := workspaceOwner(k, start.Principal.Space)
 			return exactlyOne(tx.ExecContext(ctx, insertSubject, k.tenant, k.fs, o.Type, o.ID, owner, v.generation))
 		}
 		return e

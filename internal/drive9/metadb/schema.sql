@@ -72,6 +72,7 @@ CREATE TABLE repositories (
  archived BOOLEAN NOT NULL, disabled BOOLEAN NOT NULL,
  PRIMARY KEY (tenant_id,fs_id,id),
  UNIQUE KEY by_name (tenant_id,fs_id,owner_id,name),
+ KEY by_owner_active_name (tenant_id,fs_id,owner_id,disabled,name),
  UNIQUE KEY by_full_name (tenant_id,fs_id,full_name)
 );
 CREATE TABLE collaborators (

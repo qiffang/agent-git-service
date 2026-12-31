@@ -36,7 +36,7 @@ func (q policyRead) readTarget(ctx context.Context, s *pb.SessionStart, r gatewa
 		if err != nil {
 			return readTarget{}, err
 		}
-		if login != r.Owner {
+		if login != "owner-"+space || login != r.Owner {
 			return readTarget{}, gateway.ErrNotFound
 		}
 	}
@@ -75,7 +75,7 @@ func (q policyRead) repoJSON(ctx context.Context, t readTarget, base string) (an
 		return nil, err
 	}
 	branch, err = defaultShort(branch)
-	if err != nil || stored != t.name || full != login+"/"+t.name || id <= 0 || id != t.owner {
+	if err != nil || login != "owner-"+t.space || stored != t.name || full != login+"/"+t.name || id <= 0 || id != t.owner {
 		return nil, errState
 	}
 	if disabled {

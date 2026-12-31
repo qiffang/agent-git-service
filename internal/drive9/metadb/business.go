@@ -31,8 +31,8 @@ func enrollUser(ctx context.Context, tx *sql.Tx, k scope, id int64, space string
 		// A duplicate allocated ID must roll back, never adopt an unrelated login.
 		return exactlyOne(tx.ExecContext(ctx, insertUser, k.tenant, k.fs, id, "User", "owner-"+space))
 	}
-	_, err := ownerLogin(ctx, tx, k, id)
-	if errors.Is(err, sql.ErrNoRows) {
+	login, err := ownerLogin(ctx, tx, k, id)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && login != "owner-"+space {
 		return errState
 	}
 	return err
@@ -46,7 +46,7 @@ func (d *discovery) registerRepository(ctx context.Context, tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
-	sub := workspaceOwner(k)
+	sub := workspaceOwner(k, d.route.Space)
 	var user int64
 	gen := d.start.Scope.FsGeneration
 	if err = tx.QueryRowContext(ctx, mapping, k.tenant, k.fs, sub.Type, sub.ID, gen).Scan(&user); err != nil {
@@ -58,6 +58,9 @@ func (d *discovery) registerRepository(ctx context.Context, tx *sql.Tx) error {
 	login, err := ownerLogin(ctx, tx, k, user)
 	if err != nil {
 		return err
+	}
+	if login != "owner-"+d.route.Space {
+		return errState
 	}
 	id, name := d.current.id, d.route.Repo
 	full := login + "/" + name

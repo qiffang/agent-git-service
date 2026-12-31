@@ -157,6 +157,16 @@ func verifyOwner(ctx context.Context, tx *sql.Tx, k scope, space string, user, g
 	return nil
 }
 
-func workspaceOwner(k scope) gateway.Subject {
-	return gateway.Subject{TenantID: k.tenant, FSID: k.fs, Type: "workspace_owner", ID: "drive9_owner:" + url.QueryEscape(k.fs)}
+// Keep the signed Drive9 subject unchanged. Only the local owner identity
+// and session pin are scoped to the requested space.
+func localSubject(s *pb.SessionStart) (gateway.Subject, error) {
+	sub, err := gateway.ForegroundSubject(s)
+	if err != nil || sub.Type != "workspace_owner" {
+		return sub, err
+	}
+	return workspaceOwner(scope{sub.TenantID, sub.FSID}, s.Principal.Space), nil
+}
+
+func workspaceOwner(k scope, space string) gateway.Subject {
+	return gateway.Subject{TenantID: k.tenant, FSID: k.fs, Type: "workspace_owner", ID: "drive9_owner:" + url.QueryEscape(k.fs) + ":" + space}
 }
