@@ -1331,46 +1331,95 @@ func validPullPlan(q string, args []any, plan []planStep, actual []actualStep, w
 	}
 	prefix := fmt.Sprintf("%q %q %v", args[0], args[1], args[2])
 	index := "table:repository_pull_requests"
-	count := "count:8"
+	scanOp := "TableRangeScan_"
 	if q != pullList {
 		prefix += fmt.Sprintf(" %q", args[3])
+		scanOp = "IndexRangeScan_"
 	}
-	if q == pullByState {
-		index += ", index:by_state_num("
-	}
-	if q == pullByPair {
-		index += ", index:by_state_pair("
-	} else {
+	var span, count string
+	switch q {
+	case pullByPair:
+		index += ", index:by_state_pair(tenant_id, fs_id, repo_id, state, pair_hash, number)"
+		prefix += fmt.Sprintf(" %q", args[4])
+		span = fmt.Sprintf("range:[%s,%s], keep order:true,", prefix, prefix)
+		count = "count:8"
+	case pullByState, pullList:
+		if q == pullByState {
+			index += ", index:by_state_num(tenant_id, fs_id, repo_id, state, number)"
+		}
+		span = fmt.Sprintf("range:[%s -inf,%s %v), keep order:true, desc,", prefix, prefix, args[len(args)-2])
 		count = fmt.Sprintf("count:%v", args[len(args)-1])
+	default:
+		return false
 	}
-	scan := false
+	scan, limit := false, false
 	for i, s := range plan {
-		info := strings.ReplaceAll(s.info, ", ", ",")
-		switch {
-		case strings.Contains(s.op, "Sort"), strings.Contains(s.op, "TopN"), strings.Contains(s.op, "Selection"):
-			return false
-		case strings.Contains(s.op, "Limit_"):
-			if info != count && info != "offset:0,"+count || actual[i].rows != want {
-				return false
-			}
-		case strings.Contains(s.op, "RangeScan_"):
-			if scan || !strings.Contains(s.object, index) || strings.Count(info, prefix) != 2 || !strings.Contains(info, "keep order:true") || strings.Contains(info, ",desc") != (q != pullByPair) {
-				return false
-			}
-			if q != pullByPair && !strings.Contains(info, fmt.Sprintf("%s %v)", prefix, args[len(args)-2])) {
+		op := strings.TrimLeft(s.op, " │└─├")
+		if strings.HasPrefix(op, scanOp) {
+			if scan || s.object != index || !strings.HasPrefix(s.info+",", span) || q == pullByPair && strings.Contains(s.info, ", desc") {
 				return false
 			}
 			if actual[i].rows < want || actual[i].rows > 100 || want == 0 && actual[i].rows != 0 || q == pullByPair && actual[i].rows != want {
 				return false
 			}
 			scan = true
-		case strings.Contains(s.op, "TableRowIDScan_"):
-			if actual[i].rows != want {
+			continue
+		}
+		if actual[i].rows != want {
+			return false
+		}
+		switch {
+		case strings.HasPrefix(op, "Limit_"):
+			info := strings.ReplaceAll(s.info, ", ", ",")
+			if info != count && info != "offset:0,"+count {
 				return false
 			}
-		case strings.Contains(s.op, "Scan"):
+			limit = true
+		case strings.HasPrefix(op, "Projection_"):
+		case strings.HasPrefix(op, "TableReader_"):
+			if q != pullList {
+				return false
+			}
+		case strings.HasPrefix(op, "IndexLookUp_"), strings.HasPrefix(op, "TableRowIDScan_"):
+			if q == pullList {
+				return false
+			}
+		default:
 			return false
 		}
 	}
-	return scan
+	return scan && limit
+}
+
+func TestPullPlanShape(t *testing.T) {
+	hash := pairHash("topic", "main")
+	args := []any{"t", "ws", 1, "open", hash}
+	prefix := fmt.Sprintf(`"t" "ws" 1 "open" %q`, hash)
+	limit := planStep{op: "Limit_1", info: "count:8"}
+	scan := planStep{op: "IndexRangeScan_2", object: "table:repository_pull_requests, index:by_state_pair(tenant_id, fs_id, repo_id, state, pair_hash, number)", info: "range:[" + prefix + "," + prefix + "], keep order:true"}
+	actual := []actualStep{{rows: 1}, {rows: 1}}
+	valid := func(a, b planStep) bool { return validPullPlan(pullByPair, args, []planStep{a, b}, actual, 1) }
+	if !valid(limit, scan) {
+		t.Fatal("pair plan")
+	}
+	if valid(planStep{op: "Projection_1"}, scan) || validPullPlan(pullByPair, args, []planStep{limit, {op: "Unexpected_1"}, scan}, append(actual, actual[0]), 1) {
+		t.Fatal("missing limit or unknown operator")
+	}
+	for _, n := range []int{1, 2} {
+		bad := scan
+		bad.info = strings.Replace(scan.info, fmt.Sprintf("%q", hash), "", n)
+		if valid(limit, bad) {
+			t.Fatal("missing pair bound", n)
+		}
+	}
+	page := []any{"t", "ws", 1, 5, 30}
+	limit.info = "count:30"
+	scan = planStep{op: "TableRangeScan_2", object: "table:repository_pull_requests", info: `range:["t" "ws" 1 -inf,"t" "ws" 1 5), keep order:true, desc`}
+	if !validPullPlan(pullList, page, []planStep{limit, scan}, actual, 1) {
+		t.Fatal("primary range")
+	}
+	scan.object += ", index:by_state_num(tenant_id, fs_id, repo_id, state, number)"
+	if validPullPlan(pullList, page, []planStep{limit, scan}, actual, 1) {
+		t.Fatal("secondary index on all states")
+	}
 }
