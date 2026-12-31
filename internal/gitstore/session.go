@@ -84,9 +84,9 @@ func (s *RepoSession) Close() error {
 	return s.closeErr
 }
 
-const MaxListableBranches = 4096
+const MaxScannedBranchEntries = 4096
 
-var ErrBranchLimit = errors.New("too many branches")
+var ErrBranchLimit = errors.New("branch traversal limit exceeded")
 
 // Drive9 rejects packed refs at bind time. Walk loose heads only, since
 // go-git IterReferences eagerly opens every ref, including tags.
@@ -101,27 +101,32 @@ func (s *RepoSession) BranchNames(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	var names []string
-	var walk func(string) error
-	walk = func(dir string) error {
+	var scanned int
+	var walk func(string, int) error
+	walk = func(dir string, depth int) error {
+		if depth > 16 {
+			return ErrBranchLimit
+		}
 		return visitDir(b.fs, dir, func(entry os.FileInfo) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			scanned++
+			if scanned > MaxScannedBranchEntries {
+				return ErrBranchLimit
+			}
 			ref := dir + "/" + entry.Name()
 			if entry.IsDir() {
-				return walk(ref)
+				return walk(ref, depth+1)
 			}
 			if !entry.Mode().IsRegular() || plumbing.ReferenceName(ref).Validate() != nil {
 				return ErrSession
-			}
-			if len(names) >= MaxListableBranches {
-				return ErrBranchLimit
 			}
 			names = append(names, strings.TrimPrefix(ref, "refs/heads/"))
 			return nil
 		})
 	}
-	if err := walk("refs/heads"); err != nil {
+	if err := walk("refs/heads", 0); err != nil {
 		return nil, err
 	}
 	if err := b.check(ctx, b.name, false); err != nil {

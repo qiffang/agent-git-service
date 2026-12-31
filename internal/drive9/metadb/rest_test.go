@@ -184,19 +184,19 @@ func (p *branchPages) Call(_ context.Context, r *pb.FsRequest) (*pb.FsResponse, 
 	default:
 		p.t.Fatal("unexpected subtree", op.RelPath)
 	}
-	if p.count > 4096 {
+	if p.count > 4095 {
 		p.t.Fatal("requested page after overflow")
 	}
 	page := &pb.FsResponse{}
-	n := 128
-	if p.count == 4096 {
+	n := min(128, 4095-p.count)
+	if p.count == 4095 {
 		n = 1
 	}
 	for range n {
 		p.count++
 		page.Entries = append(page.Entries, &pb.DirEntry{Name: strconv.Itoa(p.count), Attr: &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_FILE}})
 	}
-	if p.count < 4096 || p.overflow {
+	if p.count < 4095 || p.overflow {
 		page.NextCursor = strconv.Itoa(p.count)
 	}
 	return page, nil
@@ -215,11 +215,31 @@ func TestBranchNameBudget(t *testing.T) {
 		}
 		names, err := s.BranchNames(t.Context())
 		if overflow {
-			if !errors.Is(err, gitstore.ErrBranchLimit) || names != nil || pages.count != 4097 {
+			if !errors.Is(err, gitstore.ErrBranchLimit) || names != nil || pages.count != 4096 {
 				t.Fatal(len(names), err, pages.count)
 			}
-		} else if err != nil || len(names) != 4096 || names[4095] != "topic/4096" {
+		} else if err != nil || len(names) != 4095 || names[4094] != "topic/4095" {
 			t.Fatal(len(names), err)
+		}
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestBranchDepth(t *testing.T) {
+	for _, depth := range []int{16, 17} {
+		fs := memfs.New()
+		if err := fs.MkdirAll("refs/heads"+strings.Repeat("/topic", depth), 0755); err != nil {
+			t.Fatal(err)
+		}
+		s, err := gitstore.BindRepository("gs2/demo", restFS{fs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		names, err := s.BranchNames(t.Context())
+		if len(names) != 0 || depth == 16 && err != nil || depth == 17 && !errors.Is(err, gitstore.ErrBranchLimit) {
+			t.Fatal(depth, names, err)
 		}
 		if err = s.Close(); err != nil {
 			t.Fatal(err)
