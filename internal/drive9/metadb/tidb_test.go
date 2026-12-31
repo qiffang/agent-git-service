@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -187,6 +188,7 @@ func checkPlan(t *testing.T, ctx context.Context, db *sql.DB, mode, q string, wa
 		}
 	}
 	var plan []planStep
+	var actual []actualStep
 	for rows.Next() {
 		vals := make([]sql.NullString, len(cols))
 		dest := make([]any, len(cols))
@@ -197,25 +199,104 @@ func checkPlan(t *testing.T, ctx context.Context, db *sql.DB, mode, q string, wa
 			t.Fatal(err)
 		}
 		step := planStep{op: vals[0].String}
+		measured := actualStep{op: step.op}
 		for i, name := range cols {
 			if strings.EqualFold(name, "access object") {
 				step.object = vals[i].String
 			}
-			if strings.EqualFold(name, "actRows") && wantRows >= 0 && strings.Contains(step.op, "Scan") && vals[i].String != fmt.Sprint(wantRows) {
-				t.Fatalf("%s actRows=%q, want %d", step.op, vals[i].String, wantRows)
+			if strings.EqualFold(name, "actRows") && wantRows >= 0 {
+				n, err := strconv.Atoi(vals[i].String)
+				if err != nil {
+					t.Fatal(err)
+				}
+				measured.rows = n
+			}
+			if strings.EqualFold(name, "task") {
+				measured.task = vals[i].String
 			}
 			if strings.EqualFold(name, "operator info") {
 				step.info = vals[i].String
 			}
+		}
+		if wantRows >= 0 {
+			actual = append(actual, measured)
 		}
 		plan = append(plan, step)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	t.Log(q, plan)
+	t.Log(q, plan, actual)
+	if wantRows >= 0 && !validLatestRows(actual, wantRows) {
+		t.Fatalf("unexpected ordered limit execution: %+v, want %d", actual, wantRows)
+	}
 	if !validAccessPlan(q, args, plan) {
 		t.Fatalf("unexpected access plan for %s: %+v", q, plan)
+	}
+}
+
+type actualStep struct {
+	op, task string
+	rows     int
+}
+
+// TiDB v8.5.8 unistore may read one vectorized batch below the pushed
+// limit. The fixture has 256 matching rows. Only one may leave the limit.
+func validLatestRows(actual []actualStep, want int) bool {
+	if len(actual) != 4 || want < 0 || want > 1 {
+		return false
+	}
+	for i, op := range []string{"Limit_", "TableReader_", "Limit_", "TableRangeScan_"} {
+		step := actual[i]
+		if !strings.Contains(step.op, op) {
+			return false
+		}
+		if i < 2 && step.task != "root" || i >= 2 && step.task != "cop[tikv]" {
+			return false
+		}
+		if i == 3 && want == 1 {
+			return step.rows >= 1 && step.rows <= 64
+		}
+		if step.rows != want {
+			return false
+		}
+	}
+	return true
+}
+
+func TestLatestRows(t *testing.T) {
+	plan := [4]actualStep{{"Limit_13", "root", 1}, {"TableReader_20", "root", 1}, {"Limit_19", "cop[tikv]", 1}, {"TableRangeScan_18", "cop[tikv]", 64}}
+	for _, n := range []int{-1, 0, 1, 64, 65, 256} {
+		p := plan
+		p[3].rows = n
+		if validLatestRows(p[:], 1) != (n >= 1 && n <= 64) {
+			t.Fatal(n)
+		}
+	}
+	for i := range plan {
+		p := plan
+		p[i].task = ""
+		if validLatestRows(p[:], 1) {
+			t.Fatal(i)
+		}
+		p = plan
+		p[i].rows = 0
+		if validLatestRows(p[:], 1) {
+			t.Fatal(i)
+		}
+	}
+	if validLatestRows(plan[:3], 1) {
+		t.Fatal("missing scan")
+	}
+	for i := range plan {
+		plan[i].rows = 0
+	}
+	if !validLatestRows(plan[:], 0) {
+		t.Fatal("miss")
+	}
+	plan[3].rows = 1
+	if validLatestRows(plan[:], 0) {
+		t.Fatal("miss read a row")
 	}
 }
 
@@ -405,11 +486,12 @@ func TestTiDBOwner(t *testing.T) {
 		r.OpId = id
 		return r
 	}
+	starts := [2]*pb.SessionStart{makeStart("a"), makeStart("b")}
 	var wg sync.WaitGroup
 	begin := make(chan struct{})
 	for i, a := range replicas {
 		wg.Go(func() {
-			r := makeStart([]string{"a", "b"}[i])
+			r := starts[i]
 			<-begin
 			if epoch, e := a.Admit(ctx, r); e != nil || epoch != 1 {
 				t.Error(epoch, e)
@@ -425,7 +507,7 @@ func TestTiDBOwner(t *testing.T) {
 	var attempts [2]*discovery
 	startRepo := make(chan struct{})
 	for i, a := range replicas {
-		r := makeStart([]string{"a", "b"}[i])
+		r := starts[i]
 		route, err := gateway.OwnerDiscovery(r)
 		if err != nil {
 			t.Fatal(err)
