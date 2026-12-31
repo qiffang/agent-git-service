@@ -238,6 +238,9 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 				return gateway.ErrDenied
 			}
 			user, newSubject, e = reserveOwner(ctx, tx, k, sub, start.Principal.Space, v.generation)
+			if e == nil {
+				e = enrollUser(ctx, tx, k, user, start.Principal.Space, newSubject)
+			}
 			if e != nil {
 				return e
 			}

@@ -44,7 +44,7 @@ func creationSetup(t *testing.T) (*discovery, *fake, *pb.SessionStart, *creation
 }
 
 func TestCreationReservation(t *testing.T) {
-	for _, tc := range []string{"new", "ready", "commit", "abort", "unknown", "peerRepo", "stale", "revoke", "overflow", "invalid", "clone", "same attempt", insertRepo, incrementSequence, retryRepo, finishRepo} {
+	for _, tc := range []string{"new", "ready", "commit", "abort", "unknown", "peerRepo", "stale", "revoke", "overflow", "invalid", "clone", "same attempt", insertRepo, incrementSequence, retryRepo, finishRepo, insertBusinessRepo} {
 		t.Run(tc, func(t *testing.T) {
 			d, f, start, b := creationSetup(t)
 			ctx := t.Context()
@@ -52,7 +52,7 @@ func TestCreationReservation(t *testing.T) {
 			row := f.owner
 			calls := 0
 			switch tc {
-			case "ready", "commit", "abort", "unknown", "same attempt", retryRepo, finishRepo:
+			case "ready", "commit", "abort", "unknown", "same attempt", retryRepo, finishRepo, insertBusinessRepo:
 				row.repo = reservation{id: 10, op: b.expected, ready: tc == "ready"}
 				if !row.repo.ready {
 					calls = 1
@@ -196,6 +196,39 @@ func TestSmartReadyRepository(t *testing.T) {
 				if q != nil || !errors.Is(e, gateway.ErrDenied) {
 					t.Fatal(q, e)
 				}
+			}
+		})
+	}
+}
+
+func TestRegisterBusinessRepository(t *testing.T) {
+	for _, tc := range []string{"new", "existing", "conflict", "missing user", "invalid login"} {
+		t.Run(tc, func(t *testing.T) {
+			d, f, start, b := creationSetup(t)
+			if f.owner.login != "owner-gs1" {
+				t.Fatal(f.owner.login)
+			}
+			f.owner.login = "alice"
+			f.owner.repo = reservation{id: 10, op: b.expected}
+			b.outcome = pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED
+			switch tc {
+			case "existing":
+				f.owner.fullName = "alice/demo"
+			case "conflict":
+				f.owner.fullName = "other/demo"
+			case "missing user":
+				f.owner.login = ""
+			case "invalid login":
+				f.owner.login = "a/b"
+			}
+			before := *f.owner
+			req, err := d.ResolveRepository(t.Context(), start, 7, 1)
+			if tc == "new" || tc == "existing" {
+				if err != nil || req == nil || !f.owner.repo.ready || f.owner.fullName != "alice/demo" {
+					t.Fatal(req, err, f.owner)
+				}
+			} else if err == nil || req != nil || *f.owner != before {
+				t.Fatal(req, err, f.owner)
 			}
 		})
 	}

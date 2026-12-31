@@ -16,6 +16,7 @@ import (
 )
 
 type ownerRows struct {
+	login, fullName                     string
 	repoNext                            int64
 	repo                                reservation
 	epoch, next, user, owner, genOffset int64
@@ -26,6 +27,10 @@ type ownerRows struct {
 func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) {
 	d := &f.ownerTx
 	switch q {
+	case lockUser:
+		return &row{data: []driver.Value{"User", d.login}, done: d.login == "" || a[2].Value != d.user}, nil
+	case lockBusinessRepo:
+		return &row{data: []driver.Value{d.owner, "demo", d.fullName, "main", false, false}, done: d.fullName == ""}, nil
 	case gate, lockGate:
 		if q == lockGate {
 			f.locks++
@@ -72,6 +77,16 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 		f.t.Fatal("write without gate")
 	}
 	switch q {
+	case insertUser:
+		if d.login != "" || a[2].Value != d.owner || a[3].Value != "User" {
+			return nil, errState
+		}
+		d.login = a[4].Value.(string)
+	case insertBusinessRepo:
+		if a[2].Value != d.repo.id || a[3].Value != d.owner || a[4].Value != "demo" || a[6].Value != "main" || a[7].Value != false || a[8].Value != false {
+			return nil, errState
+		}
+		d.fullName = a[5].Value.(string)
 	case insertRepo:
 		if d.repo.id != 0 || a[2].Value != "gs1" || a[3].Value != "demo" || a[4].Value != int64(3) || a[7].Value != false {
 			f.t.Fatal("insert repo")
@@ -145,6 +160,7 @@ func (p *enrollmentPolicy) AuthorizeEnrollment(_ context.Context, s *pb.SessionS
 		p.owner.next = 10
 		p.owner.owner = 9
 		p.owner.user = 9
+		p.owner.login = "existing"
 		p.owner.enabled = true
 	}
 	return nil
@@ -169,6 +185,7 @@ func TestOwnerEnrollment(t *testing.T) {
 			if name == "existing user" {
 				d.next = 10
 				d.user = 9
+				d.login = "existing"
 			}
 			if epoch, e := a.Admit(t.Context(), r); e != nil || epoch != 7 || d.owner != 9 || d.user != 9 || !d.enabled || d.next != 10 {
 				t.Fatal(epoch, e, d)
@@ -191,7 +208,7 @@ func TestOwnerEnrollment(t *testing.T) {
 	}
 }
 func TestOwnerEnrollmentRefusals(t *testing.T) {
-	for _, name := range []string{"deny", "outage", "revoke", "missing", "overflow", "clone", "mismatch", "disabled", "replay", "no policy", incrementSequence, insertOwner, claim, insertSubject} {
+	for _, name := range []string{"deny", "outage", "revoke", "missing", "overflow", "clone", "mismatch", "disabled", "replay", "no policy", incrementSequence, insertOwner, insertUser, claim, insertSubject} {
 		t.Run(name, func(t *testing.T) {
 			s, f := fixture(t, name)
 			d := &ownerRows{epoch: 7, next: 9}

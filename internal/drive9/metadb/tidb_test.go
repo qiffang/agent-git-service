@@ -56,6 +56,7 @@ func TestTiDBAdmission(t *testing.T) {
 			{lookupRepo, []any{k.tenant, fs, "gs1", "demo"}},
 			{finishRepo, []any{true, k.tenant, fs, "gs1", "demo", 1, 11, "create:op", false}},
 			{retryRepo, []any{"create:retry", k.tenant, fs, "gs1", "demo", 1, 11, "create:op", false}},
+			{lockUser, []any{k.tenant, fs, 1}}, {lockBusinessRepo, []any{k.tenant, fs, 1}},
 			{ownerSpace, []any{k.tenant, fs, "gs1"}}, {lockOwner, []any{k.tenant, fs, "gs1"}}, {incrementSequence, []any{2, k.tenant, fs, "user", 1}},
 			{lockMarker, []any{k.tenant, fs}}, {lockSequence, []any{k.tenant, fs, "user"}}, {lockWake, []any{k.tenant, fs, bucketFor(scope{k.tenant, fs})}},
 			{moveMarker, []any{2, k.tenant, fs, 1}}, {tombReceipt, []any{k.tenant, fs, "tombstone:test"}},
@@ -308,6 +309,14 @@ func TestTiDBOwner(t *testing.T) {
 				return e
 			}
 			if fs == "ws" && n != 2 || fs == "other" && n != 1 {
+				return errState
+			}
+			login, ue := ownerLogin(ctx, tx, scope{tenant, fs}, 1)
+			var owner int64
+			var name, full, branch string
+			var archived, disabled bool
+			re := tx.QueryRowContext(ctx, lockBusinessRepo, tenant, fs, 1).Scan(&owner, &name, &full, &branch, &archived, &disabled)
+			if fs == "ws" && (ue != nil || login != "owner-gs1" || re != nil || owner != 1 || name != "demo" || full != "owner-gs1/demo" || branch != "main" || archived || disabled) || fs == "other" && (!errors.Is(ue, sql.ErrNoRows) || !errors.Is(re, sql.ErrNoRows)) {
 				return errState
 			}
 			e := verifyOwner(ctx, tx, scope{tenant, fs}, "gs1", 1, 3)

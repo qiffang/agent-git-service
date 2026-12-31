@@ -238,7 +238,7 @@ func (c *connection) PrepareContext(ctx context.Context, q string) (driver.Stmt,
 		return nil, errScope
 	}
 	switch q {
-	case lookupRepo, insertRepo, finishRepo, retryRepo, ownerSpace, lockOwner, insertOwner, insertSubject, incrementSequence, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt, isolation, gate, lockGate, advance, change, record, claim, pinned, mapping:
+	case lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, finishRepo, retryRepo, ownerSpace, lockOwner, insertOwner, insertSubject, incrementSequence, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt, isolation, gate, lockGate, advance, change, record, claim, pinned, mapping:
 	default:
 		return nil, errScope
 	}
@@ -268,7 +268,7 @@ func (s *statement) Query([]driver.Value) (driver.Rows, error) { return nil, err
 
 func (s *statement) valid(ctx context.Context, args []driver.NamedValue, write bool) bool {
 	k, ok := ctx.Value(scopeKey{}).(scope)
-	if !ok || s.tx.conn.active != s.tx || s.tx.k != k || len(args) != s.NumInput() || write != (updateOffset(s.q) > 0 || s.q == insertRepo || s.q == insertOwner || s.q == insertSubject || s.q == seedMarker || s.q == seedSequence || s.q == seedWake || s.q == seedGate || s.q == record || s.q == claim) {
+	if !ok || s.tx.conn.active != s.tx || s.tx.k != k || len(args) != s.NumInput() || write != (updateOffset(s.q) > 0 || s.q == insertBusinessRepo || s.q == insertUser || s.q == insertRepo || s.q == insertOwner || s.q == insertSubject || s.q == seedMarker || s.q == seedSequence || s.q == seedWake || s.q == seedGate || s.q == record || s.q == claim) {
 		return false
 	}
 	if s.q == isolation {

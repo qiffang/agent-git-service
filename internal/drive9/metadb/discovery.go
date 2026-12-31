@@ -168,7 +168,11 @@ func (d *discovery) transition(ctx context.Context, committed bool) error {
 		q, value = retryRepo, op
 	}
 	e := d.gated(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		return exactlyOne(tx.ExecContext(ctx, q, value, d.k.tenant, d.k.fs, d.route.Space, d.route.Repo, d.start.Scope.FsGeneration, r.id, r.op, false))
+		err := exactlyOne(tx.ExecContext(ctx, q, value, d.k.tenant, d.k.fs, d.route.Space, d.route.Repo, d.start.Scope.FsGeneration, r.id, r.op, false))
+		if err != nil || !committed {
+			return err
+		}
+		return d.registerRepository(ctx, tx)
 	})
 	if e == nil {
 		d.creating = !committed

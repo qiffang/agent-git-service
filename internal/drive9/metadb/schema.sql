@@ -59,3 +59,18 @@ CREATE TABLE ags_repo_reservations (
  UNIQUE KEY by_repo (tenant_id,fs_id,repo_id),
  UNIQUE KEY by_creation (tenant_id,fs_id,creation_op)
 );
+CREATE TABLE users (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ id BIGINT NOT NULL, type VARBINARY(32) NOT NULL, login VARBINARY(261) NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,id),
+ UNIQUE KEY by_login (tenant_id,fs_id,login)
+);
+CREATE TABLE repositories (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ id BIGINT NOT NULL, owner_id BIGINT NOT NULL, name VARBINARY(63) NOT NULL,
+ full_name VARBINARY(325) NOT NULL, default_branch VARBINARY(1024) NOT NULL,
+ archived BOOLEAN NOT NULL, disabled BOOLEAN NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,id),
+ UNIQUE KEY by_name (tenant_id,fs_id,owner_id,name),
+ UNIQUE KEY by_full_name (tenant_id,fs_id,full_name)
+);

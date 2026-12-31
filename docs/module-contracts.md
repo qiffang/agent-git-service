@@ -477,6 +477,13 @@ all attempts. Only the creator binds writable with initial HEAD main.
 After a successful bind, confirm the same pending ID and operation under
 the current permission gate before returning the session.
 
+First enrollment inserts a scoped User named owner-<space> in the same
+transaction as the new subject and space. Existing mappings require an
+existing User and keep its login. The ready transition, including recovery,
+must insert or verify the same scoped repository ID, owner, name, full
+name, initial main branch and active flags in that transaction. Conflicts
+roll back the transition. These tables belong to the isolated v4 schema.
+
 On another discovery, query the original creation outside transactions.
 A committed result permits a read-only bind after marking ready. An
 aborted result permits swapping the pending operation for a new creation
