@@ -30,8 +30,8 @@ type Pool struct {
 	perSlot                                 Resources
 	capacity                                int
 	mu                                      sync.Mutex
-	active, waiting, residual               int
-	draining                                bool
+	active, waiting, residual, inflight     int
+	draining, unclean                       bool
 	tenants, queuedByTenant                 map[string]int
 	changed                                 chan struct{}
 	queueLimit, cleanupLimit, residualLimit time.Duration
@@ -108,6 +108,7 @@ func (p *Pool) acquire(ctx context.Context, tenant string) error {
 		}
 		if p.active < p.capacity {
 			p.active++
+			p.inflight++
 			p.tenants[tenant]++
 			return nil
 		}
@@ -203,6 +204,7 @@ func (p *Pool) Run(parent context.Context, tenant string, g Group, op func(conte
 func (p *Pool) release(tenant string, g Group, completed <-chan struct{}) error {
 	deadline := time.Now().Add(p.residualLimit)
 	result := make(chan error, 1)
+	settled := make(chan struct{})
 	go func() {
 		errorsCh := make(chan error, 3)
 		for _, stop := range []func() error{g.StopProcesses, g.StopFilesystem, g.ClosePipes} {
@@ -212,7 +214,17 @@ func (p *Pool) release(tenant string, g Group, completed <-chan struct{}) error 
 		if completed != nil {
 			<-completed
 		}
-		result <- errors.Join(err, g.Verify())
+		err = errors.Join(err, g.Verify())
+		if err != nil {
+			p.finishCleanup(err)
+			result <- err
+			return
+		}
+		// A successful late Verify must not race Shutdown reporting a
+		// residual just before quarantine releases the slot.
+		result <- nil
+		<-settled
+		p.finishCleanup(nil)
 	}()
 	timer := time.NewTimer(p.cleanupLimit)
 	defer timer.Stop()
@@ -220,16 +232,27 @@ func (p *Pool) release(tenant string, g Group, completed <-chan struct{}) error 
 	case err := <-result:
 		if err == nil {
 			p.free(tenant, false)
+			close(settled)
 			return nil
 		}
-		p.quarantine(tenant, nil, deadline)
+		p.quarantine(tenant, nil, deadline, settled)
 		return errors.Join(ErrResidual, err)
 	case <-timer.C:
-		p.quarantine(tenant, result, deadline)
+		p.quarantine(tenant, result, deadline, settled)
 		return ErrResidual
 	}
 }
-func (p *Pool) quarantine(tenant string, result <-chan error, deadline time.Time) {
+
+// Publish cleanup errors before release can enqueue a failed slot.
+func (p *Pool) finishCleanup(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.unclean = p.unclean || err != nil
+	p.inflight--
+	p.signal()
+}
+
+func (p *Pool) quarantine(tenant string, result <-chan error, deadline time.Time, settled chan<- struct{}) {
 	p.mu.Lock()
 	p.residual++
 	if p.residual >= 2 {
@@ -238,6 +261,7 @@ func (p *Pool) quarantine(tenant string, result <-chan error, deadline time.Time
 	}
 	p.mu.Unlock()
 	go func() {
+		defer close(settled)
 		timer := time.NewTimer(time.Until(deadline))
 		defer timer.Stop()
 		select {
@@ -250,6 +274,7 @@ func (p *Pool) quarantine(tenant string, result <-chan error, deadline time.Time
 		case <-timer.C:
 		}
 		p.mu.Lock()
+		p.unclean = true
 		p.draining = true
 		p.signal()
 		p.mu.Unlock()
@@ -267,4 +292,36 @@ func (p *Pool) free(tenant string, residual bool) {
 		delete(p.tenants, tenant)
 	}
 	p.signal()
+}
+
+// Drain permanently closes admission and wakes queued callers.
+func (p *Pool) Drain() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.draining = true
+	p.signal()
+}
+
+// Shutdown waits for the final use of group resources, including cleanup
+// that outlived quarantine. A drained pool can still have failed verification.
+func (p *Pool) Shutdown(ctx context.Context) (bool, error) {
+	p.Drain()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for p.inflight != 0 {
+		if err := ctx.Err(); err != nil {
+			return false, errors.Join(ErrResidual, err)
+		}
+		changed := p.changed
+		p.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+		}
+		p.mu.Lock()
+	}
+	if p.unclean || p.residual != 0 {
+		return true, ErrResidual
+	}
+	return true, nil
 }

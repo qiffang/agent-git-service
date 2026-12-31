@@ -1,0 +1,177 @@
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ngaut/agent-git-service/internal/drive9/native"
+	"google.golang.org/grpc"
+)
+
+func TestEnvironment(t *testing.T) {
+	for k, v := range map[string]string{"DRIVE9_AGS_LISTEN": "127.0.0.1:0", "DRIVE9_GIT_BACKEND_ADDRESS": "127.0.0.1:1", "DRIVE9_GIT_AGS_TOKEN": "fixture", "DRIVE9_AGS_METADB_DSN": "/fixture", "DRIVE9_AGS_CGROUP_DIR": t.TempDir()} {
+		t.Setenv(k, v)
+		t.Run(k, func(t *testing.T) {
+			t.Setenv(k, "")
+			if _, ok := environment(); ok {
+				t.Fatal("missing value")
+			}
+		})
+	}
+	for _, name := range []string{"MAX_SLOTS", "EXEC_UID", "EXEC_GID", "LIMIT_TMP_BYTES", "LIMIT_BODY_BYTES", "SLOT_MEMORY_BYTES", "SLOT_TMP_BYTES", "SLOT_PIDS", "SLOT_FDS", "SLOT_BPS"} {
+		key := "DRIVE9_AGS_" + name
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, ok := environment()
+	if !ok || c.limits.UID != 65534 || c.limits.GID != 65534 || c.limits.IDBytes != 65536 || c.limits.TmpBytes != 32<<20 || c.limits.BodyBytes != 64<<20 || c.total != (native.Resources{MemoryBytes: 2 << 30, TmpBytes: 256 << 20, Processes: 256, FileDescriptors: 1024, BytesPerSecond: 256 << 20}) {
+		t.Fatal("bad defaults")
+	}
+	for k, v := range map[string]string{"MAX_SLOTS": "9", "EXEC_UID": "4294967297", "EXEC_GID": "4294967295", "LIMIT_TMP_BYTES": "67108864", "LIMIT_BODY_BYTES": "9223372036854775808", "SLOT_MEMORY_BYTES": "1", "SLOT_TMP_BYTES": "-1", "SLOT_PIDS": "0", "SLOT_FDS": "9", "SLOT_BPS": "4611686018427387904"} {
+		t.Run(k, func(t *testing.T) {
+			for _, bad := range []string{"", "bad", v} {
+				t.Setenv("DRIVE9_AGS_"+k, bad)
+				if _, ok := environment(); ok {
+					t.Fatal("accepted", bad)
+				}
+			}
+		})
+	}
+	t.Setenv("DRIVE9_AGS_MAX_SLOTS", "8")
+	t.Setenv("DRIVE9_AGS_EXEC_UID", "1001")
+	if c, ok := environment(); !ok || c.total.Processes != 512 || c.limits.UID != 1001 {
+		t.Fatal("overrides")
+	}
+}
+
+type blockedGroup struct {
+	baseGroup
+	entered, release chan struct{}
+	stopErr          error
+}
+
+func (g *blockedGroup) StopProcesses() error { return g.stopErr }
+func (g *blockedGroup) Verify() error        { close(g.entered); <-g.release; return nil }
+
+type closer func() error
+
+func (f closer) Close() error { return f() }
+
+type accepting struct {
+	net.Listener
+	ready chan struct{}
+}
+
+func (l accepting) Accept() (net.Conn, error) {
+	select {
+	case <-l.ready:
+	default:
+		close(l.ready)
+	}
+	return l.Listener.Accept()
+}
+
+func TestServe(t *testing.T) {
+	for _, mode := range []string{"clean", "failed stop", "blocked close", "timeout", "serve error", "drain"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			r := native.Resources{MemoryBytes: 1, Processes: 1, FileDescriptors: 1, TmpBytes: 1, BytesPerSecond: 1}
+			p, err := native.NewPool(r, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := &blockedGroup{entered: make(chan struct{}), release: make(chan struct{})}
+			if mode == "failed stop" {
+				g.stopErr = errors.New("stop")
+				close(g.release)
+			}
+			if mode == "timeout" || mode == "serve error" || mode == "drain" || mode == "failed stop" {
+				err := p.Run(t.Context(), "tenant", g, func(context.Context) error { return nil })
+				if !errors.Is(err, native.ErrResidual) {
+					t.Fatal(err)
+				}
+				<-g.entered
+			}
+			lis, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lis.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if mode == "serve error" {
+				lis.Close()
+			}
+			var count atomic.Int32
+			block := make(chan struct{})
+			defer close(block)
+			next := func(want int32) closer {
+				return func() error {
+					if count.Add(1) != want {
+						t.Error("close order")
+					}
+					if mode == "blocked close" && want == 2 {
+						<-block
+					}
+					return nil
+				}
+			}
+			grace := 2 * time.Second
+			if mode == "timeout" || mode == "blocked close" {
+				grace = 150 * time.Millisecond
+			}
+			ready := make(chan struct{})
+			result := make(chan int, 1)
+			go func() {
+				result <- serve(ctx, accepting{lis, ready}, grpc.NewServer(), p, next(1), next(2), next(3), grace)
+			}()
+			if mode != "serve error" {
+				<-ready
+				cancel()
+			}
+			if mode == "serve error" || mode == "drain" {
+				deadline := time.Now().Add(time.Second)
+				for p.Ready() && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+				}
+				if p.Ready() || count.Load() != 0 {
+					t.Fatal("closed before verification")
+				}
+				close(g.release)
+			}
+			select {
+			case code := <-result:
+				switch mode {
+				case "timeout":
+					if code != 1 || count.Load() != 0 {
+						t.Fatal(code, count.Load())
+					}
+					close(g.release)
+				case "blocked close":
+					if code != 1 || count.Load() != 2 {
+						t.Fatal(code, count.Load())
+					}
+				default:
+					want := 1
+					if mode == "clean" || mode == "drain" {
+						want = 0
+					}
+					if count.Load() != 3 || code != want {
+						t.Fatal(code, count.Load())
+					}
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("shutdown hung")
+			}
+		})
+	}
+}

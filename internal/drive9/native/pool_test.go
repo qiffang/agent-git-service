@@ -184,3 +184,79 @@ func TestResidualKeepsBudget(t *testing.T) {
 		t.Fatal("residual budget reused", err)
 	}
 }
+
+type shutdownGroup struct {
+	group
+	verifying, unblock chan struct{}
+	stopErr            error
+}
+
+func (g *shutdownGroup) StopProcesses() error { g.group.StopProcesses(); return g.stopErr }
+func (g *shutdownGroup) Verify() error {
+	close(g.verifying)
+	<-g.unblock
+	return g.group.Verify()
+}
+
+func TestShutdown(t *testing.T) {
+	for _, mode := range []string{"clean", "stop", "verify", "expired quarantine"} {
+		t.Run(mode, func(t *testing.T) {
+			p := testNativePool()
+			g := &shutdownGroup{verifying: make(chan struct{}), unblock: make(chan struct{})}
+			switch mode {
+			case "stop":
+				g.stopErr = errors.New("stop")
+			case "verify":
+				g.verifyErr = errors.New("verify")
+			case "expired quarantine":
+				p.cleanupLimit = time.Millisecond
+				p.residualLimit = 2 * time.Millisecond
+			}
+			done := make(chan error, 1)
+			go func() { done <- p.Run(t.Context(), "tenant", g, success) }()
+			<-g.verifying
+			if mode == "expired quarantine" {
+				if !errors.Is(<-done, ErrResidual) {
+					t.Fatal("missing timeout")
+				}
+				deadline := time.Now().Add(time.Second)
+				for p.Ready() && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+				}
+				if p.Ready() {
+					t.Fatal("quarantine still live")
+				}
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if ok, err := p.Shutdown(ctx); ok || !errors.Is(err, ErrResidual) || !errors.Is(err, context.Canceled) {
+				t.Fatal(ok, err)
+			}
+			if p.Ready() || p.acquire(t.Context(), "other") != ErrUnavailable {
+				t.Fatal("admission after drain")
+			}
+			close(g.unblock)
+			ok, err := p.Shutdown(t.Context())
+			if !ok || (mode == "clean" && err != nil) || (mode != "clean" && err != ErrResidual) {
+				t.Fatal(ok, err)
+			}
+			if mode != "expired quarantine" {
+				if err := <-done; (mode == "clean") != (err == nil) {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// Pause between publishing a failed stop and registering quarantine.
+func TestShutdownBeforeQuarantine(t *testing.T) {
+	p := testNativePool()
+	if err := p.acquire(t.Context(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	p.finishCleanup(errors.New("stop failed"))
+	if ok, err := p.Shutdown(t.Context()); !ok || err != ErrResidual {
+		t.Fatal(ok, err)
+	}
+}

@@ -860,3 +860,26 @@ lookup to confirm disappearance. An empty or unusable configured path fails
 the test. The repository and base cleanup group remain test doubles. TestProcessLeaf runs only with AGS_TEST_CGROUP_PARENT
 set to a dedicated writable test parent. It starts and kills a test child
 inside a newly created leaf.
+
+### Private Linux gateway
+
+Build `./cmd/ags-drive9` separately. It serves only AGSGateway gRPC.
+Set DRIVE9_AGS_LISTEN, DRIVE9_GIT_BACKEND_ADDRESS, DRIVE9_GIT_AGS_TOKEN,
+DRIVE9_AGS_METADB_DSN and DRIVE9_AGS_CGROUP_DIR (an exclusively delegated
+cgroup v2 directory). Supply credentials through the environment only.
+Set all three DRIVE9_GIT_AGS_{CA,CERT,KEY}_FILE paths for mutual TLS or
+omit all three for plaintext on the private network.
+
+Positive decimal overrides under DRIVE9_AGS_ default to EXEC_UID and
+EXEC_GID 65534, MAX_SLOTS 4 (1–8), SLOT_MEMORY_BYTES 536870912,
+SLOT_TMP_BYTES and SLOT_BPS 67108864, SLOT_PIDS 64, SLOT_FDS 256,
+LIMIT_TMP_BYTES 33554432 and LIMIT_BODY_BYTES 67108864.
+The command validates budgets and opens the metadata connector before
+listening. Database and backend connections are lazy.
+
+SIGINT, SIGTERM and listener failure stop admission and share a 35-second
+deadline for RPCs, group cleanup and resource closure. Pool.Shutdown waits
+through Verify even if the RPC has returned. An undrained process exits
+with failure and leaves all three handles to the kernel. After draining,
+close the backend, metadata store and delegated parent in order. Serve,
+cleanup or close failures and deadline expiry yield nonzero exit status.
