@@ -40,6 +40,11 @@ func (p smartPolicy) check(ctx context.Context, s *pb.SessionStart, uid int64, e
 		return gateway.ErrDenied
 	}
 	r, err := gateway.ParseSmart(s)
+	var rest gateway.RESTRequest
+	if err != nil {
+		rest, err = gateway.RESTRead(s)
+		r = gateway.SmartRequest{Space: s.Principal.Space, Repo: rest.Repo}
+	}
 	if err != nil || epoch == 0 || s.GetLimits().GetDeadlineUnixMs() <= time.Now().UnixMilli() {
 		return gateway.ErrDenied
 	}
@@ -59,6 +64,20 @@ func (p smartPolicy) check(ctx context.Context, s *pb.SessionStart, uid int64, e
 		}
 		if v.deleted || v.generation != s.Scope.FsGeneration || uint64(v.epoch) != epoch || s.Limits.DeadlineUnixMs <= time.Now().UnixMilli() {
 			return gateway.ErrDenied
+		}
+		if rest.Repo != "" {
+			if uid <= 0 {
+				return gateway.ErrDenied
+			}
+			target, e := q.readTarget(ctx, s, rest)
+			if e != nil {
+				return e
+			}
+			if (s.Principal.SubjectType == "workspace_owner") != (target.owner == uid) {
+				return errState
+			}
+			_, e = q.actorLogin(ctx, uid)
+			return e
 		}
 		if uid == 0 {
 			return q.checkEnrollment(ctx, r, v.generation)

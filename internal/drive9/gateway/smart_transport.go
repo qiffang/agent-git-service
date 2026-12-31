@@ -21,11 +21,10 @@ func (a smartAuthority) Admit(ctx context.Context, st *pb.SessionStart) (uint64,
 		if strings.HasSuffix(name, ".git") && (endpoint == "info/refs" || endpoint == "git-upload-pack" || endpoint == "git-receive-pack") {
 			return 0, ErrDenied
 		}
-		if _, err := ParseREST(h.GetMethod(), h.GetPath()); err != nil {
+		if _, err := RESTRead(st); err != nil {
 			return 0, err
 		}
-		// No REST handlers are registered yet.
-		return 0, ErrNotImplemented
+		return a.Authority.Admit(ctx, st)
 	}
 	if (r.Receive && !r.Discovery) != (st.PushIntent != nil) {
 		return 0, ErrDenied

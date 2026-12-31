@@ -20,6 +20,9 @@ import (
 
 type discoveryStream struct {
 	grpc.ServerStream
+	binds          int
+	status         int32
+	body           []byte
 	ctx            context.Context
 	in             chan *pb.ServerFrame
 	bind           *pb.BindRepoRequest
@@ -41,12 +44,20 @@ func (w *discoveryStream) Recv() (*pb.ServerFrame, error) {
 func (w *discoveryStream) Send(frame *pb.AGSFrame) error {
 	if q := frame.GetBindRepo(); q != nil {
 		w.bind = q
+		w.binds++
 		if w.drop {
 			w.in <- nil
 			return nil
 		}
 		w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_BindRepoResponse{BindRepoResponse: &pb.BindRepoResponse{Slot: q.Slot, ReqSeq: q.ReqSeq, WriteGeneration: 1, ReadSnapshotGen: 1, RootAttr: &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_DIR, LocalNodeId: "root"}}}}
 	}
+	if h := frame.GetHttpResponseHead(); h != nil {
+		w.status = h.StatusCode
+	}
+	if r := frame.GetRejected(); r != nil {
+		w.status = r.HttpStatus
+	}
+	w.body = append(w.body, frame.GetHttpResponseChunk().GetData()...)
 	w.finished = frame.GetFinish().GetCompleted()
 	return nil
 }
@@ -91,17 +102,9 @@ func TestOwnerCreationAfterLostBind(t *testing.T) {
 		st.OpId = id
 		st.Limits.MaxFrameBytes = 4096
 		st.Limits.MaxInflightOps = 1
-		stamp := strconv.FormatInt(time.Now().UnixMilli(), 10)
-		nonce := strings.Repeat(id, 32)
-		binding := st.SessionId + "|t|ws|3"
-		mac := hmac.New(sha256.New, key)
-		io.WriteString(mac, stamp+"|"+nonce+"|"+binding)
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-		ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("x-drive9-ags-timestamp", stamp, "x-drive9-ags-nonce", nonce, "x-drive9-ags-binding", binding, "x-drive9-ags-signature", hex.EncodeToString(mac.Sum(nil))))
-		w := &discoveryStream{ctx: ctx, in: make(chan *pb.ServerFrame, 1), drop: id == "a"}
-		w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_Start{Start: st}}
+		w := signedStream(t, st, key, id == "a")
 		e := s.Handle(w)
-		cancel()
+
 		if id == "d" || id == "e" {
 			// Neither clone discovery nor a writer lacking create permission may
 			// consume the pending creation or look up its result.
@@ -120,5 +123,83 @@ func TestOwnerCreationAfterLostBind(t *testing.T) {
 		if w.drop && w.bind.OpId != "create:a" || !w.drop && (w.bind.OpId != id || w.bind.Mode != pb.AccessMode_ACCESS_MODE_READ_ONLY) {
 			t.Fatal(w.bind)
 		}
+	}
+}
+
+func signedStream(t *testing.T, st *pb.SessionStart, key []byte, drop bool) *discoveryStream {
+	t.Helper()
+	stamp := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	nonce := st.SessionId[:32]
+	binding := st.SessionId + "|t|ws|3"
+	mac := hmac.New(sha256.New, key)
+	io.WriteString(mac, stamp+"|"+nonce+"|"+binding)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	t.Cleanup(cancel)
+	ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("x-drive9-ags-timestamp", stamp, "x-drive9-ags-nonce", nonce, "x-drive9-ags-binding", binding, "x-drive9-ags-signature", hex.EncodeToString(mac.Sum(nil))))
+	w := &discoveryStream{ctx: ctx, in: make(chan *pb.ServerFrame, 1), drop: drop}
+	w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_Start{Start: st}}
+
+	return w
+}
+
+func TestRESTSignedRead(t *testing.T) {
+	key, err := hkdf.Key(sha256.New, []byte("fixture"), nil, "drive9:ags-session-signing-v1", 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		status int32
+		binds  int
+	}{
+		{"ok", 200, 1}, {"wrong owner", 404, 0}, {"pending", 404, 0}, {"scope", 404, 0}, {"missing read", 404, 0}, {"disabled", 403, 1}, {"unsupported", 501, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, f, st, _ := creationSetup(t)
+			f.owner.repo = reservation{id: 10, op: "create:old", ready: tc.name != "pending"}
+			f.fail = tc.name
+			a, err := d.a.Store.SmartAuthority()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ep, err := (gateway.Transport{}).SmartEndpoints("fixture", a, "localhost:12345", func(ctx context.Context, op *gateway.Operation, _ *gateway.Server, _ pb.Drive9GitBackendClient) error {
+				r, err := gateway.RESTRead(op.Start())
+				if err != nil {
+					return err
+				}
+				return a.readREST(ctx, op, r)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ep.Listener.Stop()
+			defer ep.Backend.Close()
+			st.ProtocolVersion = 1
+			st.SessionId = strings.Repeat("b", 64)
+			st.OpId = "b"
+			st.Limits.MaxFrameBytes = 4096
+			st.Limits.MaxInflightOps = 1
+			st.HttpRequest = &pb.HttpRequestMeta{Method: "GET", Path: "/api/v3/repos/gs1/demo", PublicBaseUrl: "https://host/git/gs1"}
+			switch tc.name {
+			case "wrong owner":
+				st.HttpRequest.Path = "/api/v3/repos/other/demo"
+			case "scope":
+				st.Principal.ScopedRepoName = "other"
+			case "missing read":
+				st.Principal.AllowedActions = nil
+			case "unsupported":
+				st.HttpRequest.Path += "/issues"
+			}
+			w := signedStream(t, st, key, false)
+			if err := ep.Gateway.Handle(w); err != nil || w.status != tc.status || w.binds != tc.binds {
+				t.Fatal(err, w.status, w.binds)
+			}
+			if tc.binds == 1 && (!w.finished || w.bind.Mode != pb.AccessMode_ACCESS_MODE_READ_ONLY || w.bind.RepoId != "10" || w.bind.Slot != 1) {
+				t.Fatal(w.bind, w.finished)
+			}
+			if tc.status == 200 && !strings.Contains(string(w.body), `"clone_url":"https://host/git/gs1/demo.git"`) {
+				t.Fatal(string(w.body))
+			}
+		})
 	}
 }

@@ -44,6 +44,9 @@ func (a *Authority) SmartEndpoints(t gateway.Transport, token, backend string, p
 		return nil, err
 	}
 	return t.SmartEndpoints(token, a, backend, func(ctx context.Context, op *gateway.Operation, s *gateway.Server, b pb.Drive9GitBackendClient) error {
+		if r, err := gateway.RESTRead(op.Start()); err == nil {
+			return a.readREST(ctx, op, r)
+		}
 		return a.SmartHTTP(ctx, op, s, b, pool, parent, newGroup(), limits)
 	})
 }

@@ -2,10 +2,12 @@ package gateway
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/go-git/go-git/v5/plumbing"
+	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 )
 
 // RESTRequest identifies a candidate route, never a grant. Owner must be
@@ -106,4 +108,25 @@ func ParseREST(method, path string) (RESTRequest, error) {
 		return r, nil
 	}
 	return RESTRequest{}, ErrNotImplemented
+}
+
+// RESTRead admits only implemented single-repository GETs.
+func RESTRead(s *pb.SessionStart) (RESTRequest, error) {
+	h, p := s.GetHttpRequest(), s.GetPrincipal()
+	r, err := ParseREST(h.GetMethod(), h.GetPath())
+	if err != nil {
+		return RESTRequest{}, err
+	}
+	switch r.Route {
+	case "GET " + repoPath, "GET " + repoPath + "/branches/*", "GET " + repoPath + "/git/ref/heads/*", "GET " + repoPath + "/git/refs/heads/*":
+	default:
+		return RESTRequest{}, ErrNotImplemented
+	}
+	if p == nil || !validPart(p.Space) || s.PushIntent != nil || h.HasBody || h.ContentLength > 0 {
+		return RESTRequest{}, ErrDenied
+	}
+	if p.ScopedRepoName != "" && p.ScopedRepoName != r.Repo || !slices.Contains(p.AllowedActions, "read") {
+		return RESTRequest{}, ErrNotFound
+	}
+	return r, nil
 }
