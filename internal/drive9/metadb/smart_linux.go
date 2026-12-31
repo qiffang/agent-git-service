@@ -48,6 +48,9 @@ func (a *Authority) SmartEndpoints(t gateway.Transport, token, backend string, p
 			return a.createRepo(ctx, op, s, b)
 		}
 		if r, err := gateway.RESTSession(op.Start()); err == nil {
+			if r.RefWrite() {
+				return a.writeRef(ctx, op, r, s, b)
+			}
 			if r.ProtectionWrite() {
 				return a.writeProtection(ctx, op, r, s, b)
 			}

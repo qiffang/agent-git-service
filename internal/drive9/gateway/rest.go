@@ -177,14 +177,14 @@ func ValidShortBranch(short string) bool {
 // RESTSession validates implemented repository routes before admission.
 func RESTSession(s *pb.SessionStart) (RESTRequest, error) {
 	h := s.GetHttpRequest()
-	if h.GetMethod() != "PUT" && h.GetMethod() != "DELETE" {
+	if h.GetMethod() == "GET" {
 		return RESTRead(s)
 	}
 	r, err := ParseREST(h.Method, h.Path)
 	if err != nil {
 		return RESTRequest{}, err
 	}
-	if !r.ProtectionWrite() {
+	if !r.ProtectionWrite() && !r.RefWrite() {
 		return RESTRequest{}, ErrNotImplemented
 	}
 	p := s.GetPrincipal()
@@ -202,4 +202,12 @@ func RESTSession(s *pb.SessionStart) (RESTRequest, error) {
 
 func (r RESTRequest) ProtectionWrite() bool {
 	return r.Route == "PUT "+repoPath+"/branches/*/protection" || r.Route == "DELETE "+repoPath+"/branches/*/protection"
+}
+
+func (r RESTRequest) RefWrite() bool {
+	switch r.Route {
+	case "POST " + repoPath + "/git/refs", "PATCH " + repoPath + "/git/refs/heads/*", "DELETE " + repoPath + "/git/refs/heads/*":
+		return true
+	}
+	return false
 }

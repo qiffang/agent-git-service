@@ -156,7 +156,11 @@ func (a *Authority) readBound(ctx context.Context, k scope, t readTarget, r gate
 	if strings.HasSuffix(r.Route, "/branches/*") {
 		return branchJSON(r.Branch, sha, protected), nil
 	}
-	return map[string]any{"ref": "refs/heads/" + r.Branch, "object": map[string]string{"type": "commit", "sha": sha}}, nil
+	return refJSON("refs/heads/"+r.Branch, sha), nil
+}
+
+func refJSON(ref, sha string) any {
+	return map[string]any{"ref": ref, "object": map[string]string{"type": "commit", "sha": sha}}
 }
 
 func (q policyRead) protectionJSON(ctx context.Context, branch string) (any, error) {

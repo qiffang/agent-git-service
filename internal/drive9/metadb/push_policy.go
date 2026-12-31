@@ -47,9 +47,13 @@ func (p pushPolicy) AuthorizeRefs(ctx context.Context, s *pb.SessionStart, epoch
 	if err != nil || id < 1 || strconv.FormatInt(id, 10) != repo {
 		return nil, errState
 	}
+	return p.store.authorizeUpdates(ctx, s, epoch, sub, route, id, updates)
+}
+
+func (store *Store) authorizeUpdates(ctx context.Context, s *pb.SessionStart, epoch uint64, sub gateway.Subject, route gateway.SmartRequest, id int64, updates []receive.Update) (map[receive.Update]gateway.RefDecision, error) {
 	k := scope{sub.TenantID, sub.FSID}
 	result := make(map[receive.Update]gateway.RefDecision, len(updates))
-	err = p.store.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
+	err := store.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
 		v, e := readState(tx.QueryRowContext(ctx, lockGate, k.tenant, k.fs, shardFor(s.OpId)))
 		if e != nil {
 			return e
