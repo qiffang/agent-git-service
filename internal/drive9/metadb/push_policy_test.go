@@ -137,7 +137,7 @@ func (f *fake) policyRows(q string, args []driver.NamedValue) (driver.Rows, erro
 		if tc == "org team" {
 			return result(true, false, false, false, "{\"teams\":[\"DEV\"]}", "", "")
 		}
-		if tc == "signature" {
+		if tc == "signature" || tc == "late signature" && f.ownerTx.pr.pending == "op" {
 			return result(false, true, true, true, "", "", "")
 		}
 		if tc == "checks" || tc == "tie" || tc == runQuery || tc == statusQuery {

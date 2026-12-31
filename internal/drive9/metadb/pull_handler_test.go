@@ -132,6 +132,7 @@ func TestPullStream(t *testing.T) {
 		{"same-committed", "PUT", "/1/merge", "", 200, 0},
 		{"merge-committed", "PUT", "/1/merge", "", 405, 0},
 		{"closed", "PUT", "/1/merge", "", 405, 0},
+		{"late signature", "PUT", "/1/merge", "", 405, 0},
 		{"signature", "PUT", "/1/merge", "", 405, 0},
 		{"same", "PUT", "/1/merge", "", 405, 0},
 		{"noncommit", "PUT", "/1/merge", "", 405, 0},
@@ -243,7 +244,7 @@ func TestPullStream(t *testing.T) {
 					t.Fatal(w.calls)
 				}
 			}
-			if f.owner.pr.Merged != (tc.mode == "ok" || tc.mode == "same-committed" || tc.mode == "detail-committed" || tc.mode == "merge-committed") || tc.mode == "cas" && f.owner.pr.pending != "" {
+			if f.owner.pr.Merged != (tc.mode == "ok" || tc.mode == "same-committed" || tc.mode == "detail-committed" || tc.mode == "merge-committed") || (tc.mode == "cas" || tc.mode == "late signature") && f.owner.pr.pending != "" {
 				t.Fatal(f.owner.pr)
 			}
 		})
