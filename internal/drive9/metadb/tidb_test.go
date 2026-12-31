@@ -243,18 +243,18 @@ type actualStep struct {
 // TiDB v8.5.8 unistore may read one vectorized batch below the pushed
 // limit. The fixture has 256 matching rows. Only one may leave the limit.
 func validLatestRows(actual []actualStep, want int) bool {
-	if len(actual) != 4 || want < 0 || want > 1 {
+	if len(actual) != 5 || want < 0 || want > 1 {
 		return false
 	}
-	for i, op := range []string{"Limit_", "TableReader_", "Limit_", "TableRangeScan_"} {
+	for i, op := range []string{"Projection_", "Limit_", "TableReader_", "Limit_", "TableRangeScan_"} {
 		step := actual[i]
 		if !strings.Contains(step.op, op) {
 			return false
 		}
-		if i < 2 && step.task != "root" || i >= 2 && step.task != "cop[tikv]" {
+		if i < 3 && step.task != "root" || i >= 3 && step.task != "cop[tikv]" {
 			return false
 		}
-		if i == 3 && want == 1 {
+		if i == 4 && want == 1 {
 			return step.rows >= 1 && step.rows <= 64
 		}
 		if step.rows != want {
@@ -265,16 +265,21 @@ func validLatestRows(actual []actualStep, want int) bool {
 }
 
 func TestLatestRows(t *testing.T) {
-	plan := [4]actualStep{{"Limit_13", "root", 1}, {"TableReader_20", "root", 1}, {"Limit_19", "cop[tikv]", 1}, {"TableRangeScan_18", "cop[tikv]", 64}}
+	plan := [5]actualStep{{"Projection_8", "root", 1}, {"└─Limit_13", "root", 1}, {"TableReader_20", "root", 1}, {"Limit_19", "cop[tikv]", 1}, {"TableRangeScan_18", "cop[tikv]", 64}}
 	for _, n := range []int{-1, 0, 1, 64, 65, 256} {
 		p := plan
-		p[3].rows = n
+		p[4].rows = n
 		if validLatestRows(p[:], 1) != (n >= 1 && n <= 64) {
 			t.Fatal(n)
 		}
 	}
 	for i := range plan {
 		p := plan
+		p[i].op = "Selection_1"
+		if validLatestRows(p[:], 1) {
+			t.Fatal(i)
+		}
+		p = plan
 		p[i].task = ""
 		if validLatestRows(p[:], 1) {
 			t.Fatal(i)
@@ -285,7 +290,10 @@ func TestLatestRows(t *testing.T) {
 			t.Fatal(i)
 		}
 	}
-	if validLatestRows(plan[:3], 1) {
+	if validLatestRows(plan[1:], 1) {
+		t.Fatal("missing projection")
+	}
+	if validLatestRows(plan[:4], 1) {
 		t.Fatal("missing scan")
 	}
 	for i := range plan {
@@ -294,7 +302,7 @@ func TestLatestRows(t *testing.T) {
 	if !validLatestRows(plan[:], 0) {
 		t.Fatal("miss")
 	}
-	plan[3].rows = 1
+	plan[4].rows = 1
 	if validLatestRows(plan[:], 0) {
 		t.Fatal("miss read a row")
 	}
