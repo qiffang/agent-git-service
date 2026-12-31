@@ -177,6 +177,14 @@ func (s *stmt) QueryContext(_ context.Context, args []driver.NamedValue) (driver
 	}
 	r := &row{}
 	switch s.q {
+	case dueJobs:
+		if args[2].Value != "pending" || args[3].Value != int64(99) {
+			f.t.Fatal(args)
+		}
+		r.data = []driver.Value{"policy:op", int64(3)}
+		if f.fail == "invalid job" {
+			r.data[1] = int64(0)
+		}
 	case dueWake:
 		r.data = []driver.Value{"t", "ws"}
 	case lockChange:
@@ -455,13 +463,13 @@ func TestOpenSettings(t *testing.T) {
 }
 
 func TestAuditShape(t *testing.T) {
-	for _, q := range []string{lockPolicyJob, updatePolicyJob, firstDue, ensureWake, lockChange, putPending, advanceSession, lockProtection, putProtection, replaceProtection, deleteProtection, lockDue, setDue, listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, retryRepo, finishRepo, ownerSpace, lockOwner, insertSubject, insertOwner, incrementSequence, gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
+	for _, q := range []string{dueJobs, lockPolicyJob, updatePolicyJob, firstDue, ensureWake, lockChange, putPending, advanceSession, lockProtection, putProtection, replaceProtection, deleteProtection, lockDue, setDue, listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, retryRepo, finishRepo, ownerSpace, lockOwner, insertSubject, insertOwner, incrementSequence, gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
 		if audit(q) != nil {
 			t.Error(q)
 		}
 	}
 	for _, q := range []string{
-		firstDue + " OFFSET ?", ensureWake + " ON DUPLICATE KEY UPDATE bucket=?", deleteProtection + " OR TRUE", deleteProtection + " LIMIT 1", listRepos + " OFFSET ?", strings.Replace(listRepos, "name>?", "name>=?", 1), strings.Replace(gate, "auth_epoch", "?", 1),
+		dueJobs + " OFFSET ?", firstDue + " OFFSET ?", ensureWake + " ON DUPLICATE KEY UPDATE bucket=?", deleteProtection + " OR TRUE", deleteProtection + " LIMIT 1", listRepos + " OFFSET ?", strings.Replace(listRepos, "name>?", "name>=?", 1), strings.Replace(gate, "auth_epoch", "?", 1),
 		strings.Replace(gate, "auth_epoch", "(SELECT user_id FROM ags_subjects)", 1),
 		strings.Replace(gate, "perm_gates", "(SELECT * FROM perm_gates) AS x", 1),
 		strings.Replace(gate, "perm_gates", "perm_gates JOIN ags_sessions ON 1=1", 1),

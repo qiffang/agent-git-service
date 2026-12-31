@@ -113,7 +113,7 @@ func audit(q string) error {
 	var ok bool
 	switch n := node.(type) {
 	case *ast.SelectStmt:
-		if !singleTable(n.From) || n.With != nil || n.Having != nil || n.GroupBy != nil || (n.OrderBy != nil || n.Limit != nil) && q != statusQuery && q != runQuery && q != listRepos && q != firstDue || n.SelectIntoOpt != nil || len(n.WindowSpecs) != 0 || n.Fields == nil {
+		if !singleTable(n.From) || n.With != nil || n.Having != nil || n.GroupBy != nil || (n.OrderBy != nil || n.Limit != nil) && q != statusQuery && q != runQuery && q != listRepos && q != firstDue && q != dueJobs || n.SelectIntoOpt != nil || len(n.WindowSpecs) != 0 || n.Fields == nil {
 			return errScope
 		}
 		for _, f := range n.Fields.Fields {
@@ -123,8 +123,8 @@ func audit(q string) error {
 			}
 		}
 		where := n.Where
-		if q == listRepos {
-			// Only the exact cursor template may have a trailing name range.
+		if q == listRepos || q == dueJobs {
+			// Only these two fixed templates may end in a range.
 			and, valid := where.(*ast.BinaryOperationExpr)
 			if !valid || and.Op != opcode.LogicAnd {
 				return errScope
@@ -256,7 +256,7 @@ func (c *connection) PrepareContext(ctx context.Context, q string) (driver.Stmt,
 		return nil, errScope
 	}
 	switch q {
-	case lockPolicyJob, updatePolicyJob, firstDue, ensureWake, lockChange, putPending, advanceSession, lockProtection, putProtection, replaceProtection, deleteProtection, lockDue, setDue, listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, finishRepo, retryRepo, ownerSpace, lockOwner, insertOwner, insertSubject, incrementSequence, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt, isolation, gate, lockGate, advance, change, record, claim, pinned, mapping:
+	case dueJobs, lockPolicyJob, updatePolicyJob, firstDue, ensureWake, lockChange, putPending, advanceSession, lockProtection, putProtection, replaceProtection, deleteProtection, lockDue, setDue, listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, finishRepo, retryRepo, ownerSpace, lockOwner, insertOwner, insertSubject, incrementSequence, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt, isolation, gate, lockGate, advance, change, record, claim, pinned, mapping:
 	default:
 		return nil, errScope
 	}
