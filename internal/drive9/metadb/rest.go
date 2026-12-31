@@ -171,13 +171,18 @@ func (q policyRead) protectionJSON(ctx context.Context, branch string) (any, err
 	if _, err = b.parse(actor{}, row.restriction, row.review, row.checks); err != nil {
 		return nil, err
 	}
+	return row.response(), nil
+}
+
+func (row protectionRow) response() map[string]any {
+	b := row.guard
 	return map[string]any{
 		"enforce_admins": b.enforceAdmins, "required_signatures": b.needsSignature,
 		"allow_force_pushes": b.allowForce, "allow_deletions": b.allowDelete,
 		"restrictions":                  policyJSON(row.restriction),
 		"required_pull_request_reviews": policyJSON(row.review),
 		"required_status_checks":        policyJSON(row.checks),
-	}, nil
+	}
 }
 
 func policyJSON(raw string) json.RawMessage {

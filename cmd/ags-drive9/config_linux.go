@@ -7,12 +7,14 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
 	"github.com/ngaut/agent-git-service/internal/drive9/native"
 )
 
 type config struct {
+	poll                                time.Duration
 	listen, backend, token, dsn, parent string
 	slot, total                         native.Resources
 	limits                              gateway.ReadLimits
@@ -43,6 +45,11 @@ func environment() (config, bool) {
 		}
 		return n
 	}
+	ms := number("OUTBOX_POLL_MS", 1000)
+	if ms < 50 || ms > 10000 {
+		return config{}, false
+	}
+	c.poll = time.Duration(ms) * time.Millisecond
 	slots := number("MAX_SLOTS", 4)
 	uid, gid := number("EXEC_UID", 65534), number("EXEC_GID", 65534)
 	if slots == 0 || slots > 8 || uid > math.MaxUint32 || gid > math.MaxUint32 {
