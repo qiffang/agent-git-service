@@ -130,7 +130,7 @@ func (s *Server) RecoverMerge(ctx context.Context, source MergeSource, client pb
 			return "", nil
 		}
 		sha := refs[0].CommittedOid
-		if len(sha) == 40 && strings.Trim(sha, "0123456789abcdef") == "" && (expected == "" || sha == expected) {
+		if len(sha) == 40 && sha != "0000000000000000000000000000000000000000" && strings.Trim(sha, "0123456789abcdef") == "" && (expected == "" || sha == expected) {
 			return sha, nil
 		}
 	}

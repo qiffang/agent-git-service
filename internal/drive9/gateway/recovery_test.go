@@ -199,7 +199,7 @@ func (f mergeFixture) PendingMerge(ctx context.Context) (*pb.QueryOperationResul
 
 func TestRecoverMerge(t *testing.T) {
 	const sha = "abcdef1234567890abcdef1234567890abcdef12"
-	for _, mode := range []string{"success", "no expected", "abort", "rejected", "empty", "unknown", "wrong base", "wrong rejected", "wrong oid", "uppercase", "short", "nil", "many", "abort with refs", "denied", "invalid branch", "unavailable"} {
+	for _, mode := range []string{"success", "no expected", "abort", "rejected", "empty", "unknown", "wrong base", "wrong rejected", "wrong oid", "zero", "zero expected", "uppercase", "short", "nil", "many", "abort with refs", "denied", "invalid branch", "unavailable"} {
 		t.Run(mode, func(t *testing.T) {
 			s, _, _, _ := setup(t, func(context.Context, *Operation) error { return nil })
 			ref := &pb.RefPublishStatus{RefName: "refs/heads/release/main", Ok: true, CommittedOid: sha}
@@ -225,6 +225,12 @@ func TestRecoverMerge(t *testing.T) {
 				ref.Ok = mode == "wrong base"
 			case "wrong oid":
 				f.expected = sha[1:] + "0"
+			case "zero", "zero expected":
+				ref.CommittedOid = "0000000000000000000000000000000000000000"
+				f.expected = ""
+				if mode == "zero expected" {
+					f.expected = ref.CommittedOid
+				}
 			case "uppercase":
 				f.expected = ""
 				ref.CommittedOid = "A" + sha[1:]
