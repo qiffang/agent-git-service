@@ -2,7 +2,9 @@ package metadb
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"math"
 
@@ -67,7 +69,7 @@ func (a *Authority) enrollment(ctx context.Context, k scope, start *pb.SessionSt
 
 // The user sequence serializes enrollment across spaces, including existing
 // mappings. A counter is never initialized or reset here.
-func reserveOwner(ctx context.Context, tx *sql.Tx, k scope, sub gateway.Subject, space string, gen int64) (int64, bool, error) {
+func reserveUser(ctx context.Context, tx *sql.Tx, k scope, sub gateway.Subject, gen int64) (int64, bool, error) {
 	var next int64
 	if e := tx.QueryRowContext(ctx, lockSequence, k.tenant, k.fs, "user").Scan(&next); e != nil {
 		return 0, false, e
@@ -81,21 +83,6 @@ func reserveOwner(ctx context.Context, tx *sql.Tx, k scope, sub gateway.Subject,
 	if e != nil && !create {
 		return 0, false, e
 	}
-	var existing, priorGen int64
-	var enabled bool
-	e = tx.QueryRowContext(ctx, lockOwner, k.tenant, k.fs, space).Scan(&existing, &enabled, &priorGen)
-	if e == nil {
-		if create || user <= 0 || user >= next || user != existing || priorGen != gen {
-			return 0, false, errState
-		}
-		if !enabled {
-			return 0, false, gateway.ErrDenied
-		}
-		return user, false, nil
-	}
-	if !errors.Is(e, sql.ErrNoRows) {
-		return 0, false, e
-	}
 	if create {
 		if next == math.MaxInt64 {
 			return 0, false, errState
@@ -106,6 +93,41 @@ func reserveOwner(ctx context.Context, tx *sql.Tx, k scope, sub gateway.Subject,
 		}
 	} else if user <= 0 || user >= next {
 		return 0, false, errState
+	}
+	return user, create, nil
+}
+
+// Recheck the mapping under the sequence lock. A concurrent admission on
+// another gate shard may have created it since the first lookup.
+func enrollKey(ctx context.Context, tx *sql.Tx, k scope, sub gateway.Subject, gen int64) (int64, bool, error) {
+	user, create, err := reserveUser(ctx, tx, k, sub, gen)
+	if err != nil || !create {
+		return user, create, err
+	}
+	digest := sha256.Sum256([]byte(sub.Type + "\x00" + sub.ID))
+	login := "key-" + hex.EncodeToString(digest[:8])
+	return user, true, exactlyOne(tx.ExecContext(ctx, insertUser, k.tenant, k.fs, user, "User", login))
+}
+
+func reserveOwner(ctx context.Context, tx *sql.Tx, k scope, sub gateway.Subject, space string, gen int64) (int64, bool, error) {
+	user, create, e := reserveUser(ctx, tx, k, sub, gen)
+	if e != nil {
+		return 0, false, e
+	}
+	var existing, priorGen int64
+	var enabled bool
+	e = tx.QueryRowContext(ctx, lockOwner, k.tenant, k.fs, space).Scan(&existing, &enabled, &priorGen)
+	if e == nil {
+		if create || user != existing || priorGen != gen {
+			return 0, false, errState
+		}
+		if !enabled {
+			return 0, false, gateway.ErrDenied
+		}
+		return user, false, nil
+	}
+	if !errors.Is(e, sql.ErrNoRows) {
+		return 0, false, e
 	}
 	return user, create, exactlyOne(tx.ExecContext(ctx, insertOwner, k.tenant, k.fs, space, gen, user, true))
 }

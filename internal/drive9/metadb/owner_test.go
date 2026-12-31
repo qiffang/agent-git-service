@@ -83,9 +83,13 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 	if f.locks != 1 {
 		f.t.Fatal("write without gate")
 	}
+	expected := d.owner
+	if d.subjectType == "scoped_api_key" || d.subjectType == "credential_lineage" {
+		expected = d.next - 1
+	}
 	switch q {
 	case insertUser:
-		if d.login != "" || a[2].Value != d.owner || a[3].Value != "User" {
+		if d.login != "" || a[2].Value != expected || a[3].Value != "User" {
 			return nil, errState
 		}
 		d.login = a[4].Value.(string)
@@ -127,12 +131,12 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 		if d.session == a[2].Value {
 			return nil, &mysql.MySQLError{Number: 1062}
 		}
-		if a[6].Value != d.owner {
+		if a[6].Value != expected {
 			f.t.Fatal("session")
 		}
 		d.session = a[2].Value.(string)
 	case insertSubject:
-		if d.user != 0 || a[4].Value != d.owner {
+		if d.user != 0 || a[4].Value != expected {
 			f.t.Fatal("subject reservation")
 		}
 		d.user = a[4].Value.(int64)
@@ -305,6 +309,53 @@ func TestOwnerBindingIntegrity(t *testing.T) {
 				}
 				if !errors.Is(err, want) || *f.owner != row {
 					t.Fatal(err, want, *f.owner)
+				}
+			})
+		}
+	}
+}
+
+func TestKeyAdmission(t *testing.T) {
+	for _, tc := range []struct{ kind, id, login string }{
+		{"scoped_api_key", "drive9_apikey:k", "key-535628c7a28149dc"},
+		{"credential_lineage", "iam:actor", "key-d46007b038937f43"},
+	} {
+		for _, fail := range []string{"", incrementSequence, insertUser, claim, insertSubject} {
+			t.Run(tc.kind+"/"+fail, func(t *testing.T) {
+				store, f := fixture(t, "")
+				f.owner = &ownerRows{epoch: 7, next: 9, owner: 8, enabled: true, repo: reservation{id: 10, op: "create:old", ready: true}, subjectType: tc.kind, subjectID: tc.id}
+				f.fail = fail
+				if fail == "" {
+					f.fail = "personal"
+				}
+				a, err := store.SmartAuthority()
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := ownerStart()
+				s.Principal.SubjectType, s.Principal.SubjectId = tc.kind, tc.id
+				if tc.kind == "scoped_api_key" {
+					s.Principal.ApiKeyId = "k"
+				}
+				if err = a.Check(t.Context(), s, 7); !errors.Is(err, gateway.ErrDenied) || f.owner.next != 9 {
+					t.Fatal(err, f.owner)
+				}
+				epoch, err := a.Admit(t.Context(), s)
+				if fail != "" {
+					if err == nil || f.owner.user != 0 || f.owner.next != 9 || f.owner.login != "" || f.owner.session != "" {
+						t.Fatal(err, f.owner)
+					}
+					return
+				}
+				if err != nil || epoch != 7 {
+					t.Fatal(err, epoch)
+				}
+				if err = a.Check(t.Context(), s, epoch); err != nil {
+					t.Fatal(err)
+				}
+				s.SessionId = strings.Repeat("b", 64)
+				if _, err = a.Admit(t.Context(), s); err != nil || f.owner.user != 9 || f.owner.next != 10 || f.owner.login != tc.login || f.owner.owner != 8 {
+					t.Fatal(err, f.owner)
 				}
 			})
 		}
