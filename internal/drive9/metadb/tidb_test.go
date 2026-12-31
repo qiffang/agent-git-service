@@ -56,6 +56,17 @@ func TestTiDBAdmission(t *testing.T) {
 			{lookupRepo, []any{k.tenant, fs, "gs1", "demo"}},
 			{finishRepo, []any{true, k.tenant, fs, "gs1", "demo", 1, 11, "create:op", false}},
 			{retryRepo, []any{"create:retry", k.tenant, fs, "gs1", "demo", 1, 11, "create:op", false}},
+			{userQuery, []any{k.tenant, fs, 1}},
+			{repoQuery, []any{k.tenant, fs, 1}},
+			{collabQuery, []any{k.tenant, fs, 1, 2}},
+			{orgQuery, []any{k.tenant, fs, 1, 2}},
+			{membersQuery, []any{k.tenant, fs, 1}},
+			{teamQuery, []any{k.tenant, fs, 1}},
+			{grantQuery, []any{k.tenant, fs, 1, 2}},
+			{branchQuery, []any{k.tenant, fs, 1, "main"}},
+			{rulesQuery, []any{k.tenant, fs, 1}},
+			{statusQuery, []any{k.tenant, fs, 1, strings.Repeat("1", 40), "test"}},
+			{runQuery, []any{k.tenant, fs, 1, strings.Repeat("1", 40), "test"}},
 			{lockUser, []any{k.tenant, fs, 1}}, {lockBusinessRepo, []any{k.tenant, fs, 1}},
 			{ownerSpace, []any{k.tenant, fs, "gs1"}}, {lockOwner, []any{k.tenant, fs, "gs1"}}, {incrementSequence, []any{2, k.tenant, fs, "user", 1}},
 			{lockMarker, []any{k.tenant, fs}}, {lockSequence, []any{k.tenant, fs, "user"}}, {lockWake, []any{k.tenant, fs, bucketFor(scope{k.tenant, fs})}},
@@ -161,6 +172,7 @@ func checkPointPlan(t *testing.T, ctx context.Context, db *sql.DB, q string, arg
 	if e != nil {
 		t.Fatal(e)
 	}
+	ranged := q == rulesQuery || q == membersQuery || q == runQuery || q == statusQuery
 	var point bool
 	for rows.Next() {
 		vals := make([]sql.NullString, len(cols))
@@ -173,6 +185,10 @@ func checkPointPlan(t *testing.T, ctx context.Context, db *sql.DB, q string, arg
 		}
 		op := vals[0].String
 		t.Log(q, op)
+		if ranged && strings.Contains(op, "RangeScan") {
+			point = true
+			continue
+		}
 		if strings.Contains(op, "Scan") {
 			t.Fatalf("scan requires plan review: %s", op)
 		}

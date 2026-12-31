@@ -317,13 +317,16 @@ workspaces. The deployment must install the offline schema and provision subject
 mappings before admission. The control plane requests initialization
 separately from admission and alone decides when to activate the workspace. A missing mapping
 denies access. Owner enrollment and the membership and action Policy remain
-separate prerequisites. No other AGS business tables use this driver yet.
+separate prerequisites. The scoped push tables are independent of the legacy ORM.
 
 Use one pool per process. The driver permits only the listed prepared SQL
 inside a workspace transaction. It checks the statement shape and both
 scope arguments. Isolation and transaction mode must match READ COMMITTED
-and pessimistic locking. There are no joins, range queries or startup scans.
-All customer reads and updates specify the complete primary key. Admission
+and pessimistic locking. There are no joins or startup scans.
+Push policy reads use scoped key prefixes for actor team IDs, repository
+rulesets and the latest result per SHA and check name. The two latest
+queries alone allow ordering by updated_at and id descending with LIMIT 1.
+The remaining queries use complete primary keys. Admission
 locks one shard, reads one mapping and inserts one session. Rechecks read
 one shard, one mapping and one pinned session. A change locks 16 keys in
 order, checks one change ID and writes at most 16 updates and one receipt.
@@ -445,7 +448,18 @@ the default branch. Only Maintain or Admin may replace existing tags.
 Branch admin exemptions cover restrictions, PR and status gates only.
 Deletion needs explicit protected-branch permission and restrictions but
 has no target commit to verify. All matching active rulesets intersect,
-including for admins. The evaluator alone does not fetch policy data.
+including for admins. SmartEndpoints requires Store.WithPushPolicy with the same Store.
+The supplied base Policy still checks membership, credential validity,
+pending denials and permitted actions. First enrollment also requires
+OwnerPolicy. Read the subject, user, ready reservation and repository in
+the gated workspace. Resolve team and organization roles only for the
+owning organization. Compare exact branch names and all active rulesets.
+Ruleset patterns match full refs with * and ? confined to a component and
+** crossing slashes. Unknown rules, invalid JSON or missing required rows
+abort publication. PR bypass applies only to the review requirement.
+Status requirements use contexts and checks (context or name), with both
+sources required to pass on a timestamp tie. Until trusted verification
+is available, signature requirements reject all non-delete pushes.
 
 Keep permitted updates in hook order. Only explicit force/delete approval
 may set AllowNonFf. On a complete denial or any atomic denial send one

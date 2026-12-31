@@ -27,6 +27,8 @@ type ownerRows struct {
 func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) {
 	d := &f.ownerTx
 	switch q {
+	case userQuery, repoQuery, orgQuery, collabQuery, membersQuery, teamQuery, grantQuery, rulesQuery, branchQuery, statusQuery, runQuery:
+		return f.policyRows(q, a)
 	case lockUser:
 		return &row{data: []driver.Value{"User", d.login}, done: d.login == "" || a[2].Value != d.user}, nil
 	case lockBusinessRepo:

@@ -109,7 +109,7 @@ func audit(q string) error {
 	var ok bool
 	switch n := node.(type) {
 	case *ast.SelectStmt:
-		if !singleTable(n.From) || n.With != nil || n.Having != nil || n.GroupBy != nil || n.OrderBy != nil || n.Limit != nil || n.SelectIntoOpt != nil || len(n.WindowSpecs) != 0 || n.Fields == nil {
+		if !singleTable(n.From) || n.With != nil || n.Having != nil || n.GroupBy != nil || (n.OrderBy != nil || n.Limit != nil) && q != statusQuery && q != runQuery || n.SelectIntoOpt != nil || len(n.WindowSpecs) != 0 || n.Fields == nil {
 			return errScope
 		}
 		for _, f := range n.Fields.Fields {
@@ -238,7 +238,7 @@ func (c *connection) PrepareContext(ctx context.Context, q string) (driver.Stmt,
 		return nil, errScope
 	}
 	switch q {
-	case lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, finishRepo, retryRepo, ownerSpace, lockOwner, insertOwner, insertSubject, incrementSequence, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt, isolation, gate, lockGate, advance, change, record, claim, pinned, mapping:
+	case userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, finishRepo, retryRepo, ownerSpace, lockOwner, insertOwner, insertSubject, incrementSequence, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt, isolation, gate, lockGate, advance, change, record, claim, pinned, mapping:
 	default:
 		return nil, errScope
 	}

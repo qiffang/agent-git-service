@@ -35,7 +35,7 @@ func (a *Authority) SmartEndpoints(t gateway.Transport, token, backend string, p
 	if a == nil || a.Store == nil || a.db == nil || a.policy == nil || pool == nil || !pool.Ready() || newGroup == nil || !limits.SupportsSmartHTTP(pool.Reservation()) {
 		return nil, errState
 	}
-	if _, ok := a.policy.(gateway.RefPolicy); !ok {
+	if p, ok := a.policy.(pushPolicy); !ok || p.store != a.Store {
 		return nil, errState
 	}
 	if err := native.CheckCgroupParent(parent); err != nil {

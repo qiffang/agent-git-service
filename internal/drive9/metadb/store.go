@@ -30,6 +30,7 @@ func scopedConnector(dsn string) (driver.Connector, error) {
 	if cfg.Params == nil {
 		cfg.Params = map[string]string{}
 	}
+	cfg.ParseTime = true
 	cfg.Params["transaction_isolation"] = "'READ-COMMITTED'"
 	cfg.Params["tidb_txn_mode"] = "'pessimistic'"
 	base, e := mysql.NewConnector(cfg)

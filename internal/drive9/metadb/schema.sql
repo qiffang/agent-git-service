@@ -74,3 +74,58 @@ CREATE TABLE repositories (
  UNIQUE KEY by_name (tenant_id,fs_id,owner_id,name),
  UNIQUE KEY by_full_name (tenant_id,fs_id,full_name)
 );
+CREATE TABLE collaborators (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ repo_id BIGINT NOT NULL, user_id BIGINT NOT NULL, permission VARBINARY(32) NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,repo_id,user_id)
+);
+CREATE TABLE organization_members (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ organization_id BIGINT NOT NULL, user_id BIGINT NOT NULL,
+ role VARBINARY(32) NOT NULL, default_repository_permission VARBINARY(32) NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,organization_id,user_id)
+);
+CREATE TABLE teams (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ id BIGINT NOT NULL, organization_id BIGINT NOT NULL, slug VARBINARY(255) NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,id),
+ UNIQUE KEY by_slug (tenant_id,fs_id,organization_id,slug)
+);
+CREATE TABLE team_members (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ team_id BIGINT NOT NULL, user_id BIGINT NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,user_id,team_id)
+);
+CREATE TABLE team_repositories (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ repo_id BIGINT NOT NULL, team_id BIGINT NOT NULL, permission VARBINARY(32) NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,repo_id,team_id)
+);
+CREATE TABLE branch_protections (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ repo_id BIGINT NOT NULL, branch_name VARBINARY(1024) NOT NULL,
+ enforce_admins BOOLEAN NOT NULL, required_signatures BOOLEAN NOT NULL,
+ allow_force_pushes BOOLEAN NOT NULL DEFAULT FALSE, allow_deletions BOOLEAN NOT NULL DEFAULT FALSE,
+ restrictions_json TEXT NOT NULL, required_pull_request_json TEXT NOT NULL,
+ required_status_checks_json TEXT NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,repo_id,branch_name)
+);
+CREATE TABLE rulesets (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ repo_id BIGINT NOT NULL, id BIGINT NOT NULL, target VARBINARY(32) NOT NULL,
+ enforcement VARBINARY(32) NOT NULL, conditions_json TEXT NOT NULL, rules_json TEXT NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,repo_id,id)
+);
+CREATE TABLE commit_statuses (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ repo_id BIGINT NOT NULL, commit_sha BINARY(40) NOT NULL, context VARBINARY(255) NOT NULL,
+ updated_at DATETIME(6) NOT NULL, id BIGINT NOT NULL, state VARBINARY(32) NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,repo_id,commit_sha,context,updated_at,id)
+);
+CREATE TABLE workflow_runs (
+ tenant_id VARBINARY(255) NOT NULL, fs_id VARBINARY(255) NOT NULL,
+ repo_id BIGINT NOT NULL, head_sha BINARY(40) NOT NULL, name VARBINARY(255) NOT NULL,
+ updated_at DATETIME(6) NOT NULL, id BIGINT NOT NULL, status VARBINARY(32) NOT NULL,
+ conclusion VARBINARY(32) NOT NULL,
+ PRIMARY KEY (tenant_id,fs_id,repo_id,head_sha,name,updated_at,id)
+);

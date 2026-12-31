@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 
 	"github.com/ngaut/agent-git-service/internal/drive9/gateway"
 )
@@ -21,7 +20,7 @@ func ownerLogin(ctx context.Context, tx *sql.Tx, k scope, id int64) (string, err
 	if err := tx.QueryRowContext(ctx, lockUser, k.tenant, k.fs, id).Scan(&kind, &login); err != nil {
 		return "", err
 	}
-	if kind != "User" || login == "" || strings.TrimSpace(login) != login || strings.ContainsAny(login, "/\x00\r\n") {
+	if kind != "User" || !validLogin(login) {
 		return "", errState
 	}
 	return login, nil
