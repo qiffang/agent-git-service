@@ -3,18 +3,18 @@ package gateway
 import (
 	"context"
 	"crypto/hkdf"
-
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/native"
 	"google.golang.org/grpc/codes"
-
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
@@ -180,7 +180,15 @@ func (s *Server) Handle(w pb.AGSGateway_HandleServer) error {
 	}
 	defer m.cancel(context.Canceled)
 	op.mux = m
-	if err := s.handle(m.ctx, op); err != nil || m.guard() != nil || !op.res.complete() || !m.drained() {
+	if err := s.handle(m.ctx, op); err != nil {
+		stage, reason := native.Diagnostic(err)
+		if stage == "" {
+			stage = "handler"
+		}
+		slog.Error("AGS operation aborted", "stage", stage, "reason", reason)
+		return status.Error(codes.Aborted, "operation aborted")
+	}
+	if m.guard() != nil || !op.res.complete() || !m.drained() {
 		return status.Error(codes.Aborted, "operation aborted")
 	}
 	return m.send(&pb.AGSFrame{Payload: &pb.AGSFrame_Finish{Finish: &pb.SessionFinish{Completed: true}}})

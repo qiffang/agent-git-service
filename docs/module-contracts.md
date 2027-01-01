@@ -877,6 +877,25 @@ LIMIT_TMP_BYTES 33554432 and LIMIT_BODY_BYTES 67108864.
 The command validates budgets and opens the metadata connector before
 listening. Database and backend connections are lazy.
 
+Before opening the listener, the server advertises an empty in-memory
+repository via the supervised Git upload-pack discovery path. It requires
+a real HEAD read, a Git advertisement, and verified cleanup. No user
+credentials, repositories, or backend calls participate. The operation has
+a 20-second timeout plus the pool cleanup budget. Failure exits before TCP
+readiness. This does not test metadata connectivity or push publication.
+
+The supervisor logs fixed stage names and sanitized error categories
+(including kernel errno when available). For cgroup.mkdir or cgroup.configure
+check delegation of a private empty cgroup v2 parent with memory and pids.
+For fuse.control and fuse.open check the fusectl mount and /dev/fuse.
+For init.clone, init.mount and fuse.launch check namespace creation,
+atomic cgroup placement, mount operations and worker identity changes.
+Use an isolated Linux guest. Never expose the host cgroup tree for writing.
+Validate the same image, identity and runtime policy before routing traffic.
+To repeat the kernel check with installed helpers, set AGS_TEST_CGROUP_PARENT
+to the isolated parent and run go test -run '^TestPreflight$' ./cmd/ags-drive9
+on Linux with CGO_ENABLED=0.
+
 SIGINT, SIGTERM and listener failure stop admission and share a 35-second
 deadline for RPCs, group cleanup and resource closure. Pool.Shutdown waits
 through Verify even if the RPC has returned. An undrained process exits

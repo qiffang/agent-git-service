@@ -51,7 +51,7 @@ func newProcessLeaf(parent *os.File, r Resources) (*processLeaf, error) {
 	}
 	g := &processLeaf{parent: parent, name: "ags-" + rand.Text()}
 	if err := unix.Mkdirat(int(parent.Fd()), g.name, 0700); err != nil {
-		return nil, err
+		return nil, atStage("cgroup.mkdir", err)
 	}
 	fd, err := unix.Openat(int(parent.Fd()), g.name, unix.O_DIRECTORY|unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err == nil {
@@ -62,7 +62,7 @@ func newProcessLeaf(parent *os.File, r Resources) (*processLeaf, error) {
 		}
 	}
 	if err != nil {
-		return nil, rollbackLeaf(err, g.remove, g.closeDir)
+		return nil, atStage("cgroup.configure", rollbackLeaf(err, g.remove, g.closeDir))
 	}
 	return g, nil
 }

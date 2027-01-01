@@ -50,7 +50,7 @@ func runHTTP(start func(*exec.Cmd) error, watch *connectionWatch, ctx context.Co
 	}
 	if watch != nil {
 		if err := watch.prepare(); err != nil {
-			return err
+			return atStage("fuse.control", err)
 		}
 	}
 	job := httpJob{watch: watch, startCmd: start, gate: gate, request: req, files: files, launch: launch, mount: mountSpec{Writable: launch.Writable, TmpBytes: limits.TmpBytes}}
@@ -63,7 +63,7 @@ func runHTTP(start func(*exec.Cmd) error, watch *connectionWatch, ctx context.Co
 	}
 	device, err := os.OpenFile("/dev/fuse", os.O_RDWR|unix.O_NOFOLLOW, 0)
 	if err != nil {
-		return err
+		return atStage("fuse.open", err)
 	}
 	return job.run(ctx, device, in, out, func(run context.Context) *exec.Cmd {
 		cmd := exec.CommandContext(run, "/usr/local/bin/ags-init", strconv.FormatUint(limits.FileDescriptors, 10))

@@ -1,11 +1,14 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -462,5 +465,22 @@ func TestRejectUnrelatedEpochAdvance(t *testing.T) {
 	op.epoch.Store(op.admitted)
 	if op.AdvanceOwnPolicyEpoch(op.admitted, 0) {
 		t.Fatal("epoch wrapped")
+	}
+}
+
+func TestHandlerLogRedaction(t *testing.T) {
+	var out bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
+	defer slog.SetDefault(prev)
+	s, w, _, _ := setup(t, func(context.Context, *Operation) error {
+		return errors.Join(errors.New("private-token"), syscall.EROFS)
+	})
+	err := s.Handle(w)
+	if status.Code(err) != codes.Aborted || status.Convert(err).Message() != "operation aborted" {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "private-token") || !strings.Contains(out.String(), "stage=handler") || !strings.Contains(out.String(), "errno=30") {
+		t.Fatal("bad diagnostic")
 	}
 }

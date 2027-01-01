@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/signal"
@@ -41,6 +42,14 @@ func main() {
 	os.Exit(code)
 }
 
+func logRuntimeFailure(stage string, err error) {
+	where, reason := native.Diagnostic(err)
+	if where != "" {
+		stage = where
+	}
+	slog.Error("AGS runtime check failed", "stage", stage, "reason", reason)
+}
+
 func run(ctx context.Context) int {
 	c, ok := environment()
 	if !ok || len(os.Args) != 1 {
@@ -52,13 +61,32 @@ func run(ctx context.Context) int {
 	}
 	fd, err := unix.Open(c.parent, unix.O_DIRECTORY|unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {
+		logRuntimeFailure("cgroup.open", err)
 		store.Close()
 		return 1
 	}
 	parent := os.NewFile(uintptr(fd), c.parent)
+	if err := native.CheckCgroupParent(parent); err != nil {
+		logRuntimeFailure("cgroup.parent", err)
+		parent.Close()
+		store.Close()
+		return 1
+	}
 	pool, ep, err := endpoints(c, store, parent)
 	if err != nil {
 		parent.Close()
+		store.Close()
+		return 1
+	}
+	if err = preflight(ctx, c, parent, pool); err != nil {
+		logRuntimeFailure("git.discovery", err)
+		ep.Listener.Stop()
+		ep.Backend.Close()
+		shutdown, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		defer cancel()
+		if drained, _ := pool.Shutdown(shutdown); drained {
+			parent.Close()
+		}
 		store.Close()
 		return 1
 	}
@@ -77,9 +105,6 @@ func run(ctx context.Context) int {
 }
 
 func endpoints(c config, store *metadb.Store, parent *os.File) (*native.Pool, *gateway.Endpoints, error) {
-	if err := native.CheckCgroupParent(parent); err != nil {
-		return nil, nil, err
-	}
 	pool, err := native.NewPool(c.total, c.slot)
 	if err != nil {
 		return nil, nil, err

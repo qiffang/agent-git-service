@@ -124,7 +124,7 @@ func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 		cmd.ExtraFiles = append(cmd.ExtraFiles, peer)
 	}
 	if err = j.startCmd(cmd); err != nil {
-		return err
+		return atStage("init.clone", err)
 	}
 	var p *AdapterProcess
 	exit := make(chan error, 1)
@@ -172,7 +172,7 @@ func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 	}
 	id, err := readMountReady(ready, digest)
 	if err != nil {
-		return err
+		return atStage("init.mount", err)
 	}
 	if j.watch != nil {
 		if err = j.watch.observe(id); err != nil {
@@ -181,7 +181,7 @@ func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 	}
 	p, err = launchAdapter(run, device, j.files, j.launch, adapterCmd, j.startCmd, j.watch)
 	if err != nil {
-		return err
+		return atStage("fuse.launch", err)
 	}
 
 	// Loss before a verified Git result aborts the init and its descendants.
