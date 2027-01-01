@@ -265,14 +265,17 @@ this package.
 
 A repository bind requires whole-repository read access even on a write
 operation. The first publication seals mutation admission for that binding.
-Merge planning walks both tips newest first, sharing a budget of 4096
-distinct commits. Stop at the common frontier once the lowest common
-ancestor is unique. Reject ambiguous or over-budget merges with HTTP 405.
+Merge planning walks both tips by distance, newest first within each
+level, sharing a budget of 4096 distinct commits. Stop at the common
+frontier once the lowest common ancestor is unique. Reject ambiguous
+or over-budget merges with HTTP 405.
 Read pending merges as open in lists. Detail, duplicate creation and merge
 requests query the original operation through the configured backend.
 Keep the fence on unknown results. For an expired result, check whether
-the pending merge is reachable from the current base. Retain the fence
-on lookup or traversal errors. Never reissue PublishRefs during recovery.
+the pending merge is reachable from the current base using the same read-only
+walk. A missing pending commit or multiple merge bases means it was not
+merged. Retain the fence on other lookup or traversal errors.
+Never reissue PublishRefs during recovery.
 
 Authority returns ErrDenied for explicit denials. Unavailable dependencies
 and internal timeouts yield 503 during admission. Parent cancellation stops

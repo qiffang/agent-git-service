@@ -10,6 +10,8 @@ import (
 
 var ErrNothingToMerge = errors.New("head is already merged")
 
+var ErrMergeHeadNotFound = errors.New("merge head not found")
+
 // MergePlan pins the trees and both parents while the caller checks policy.
 type MergePlan struct {
 	session                        *RepoSession
@@ -27,7 +29,7 @@ func (s *RepoSession) PlanMerge(ctx context.Context, base, head plumbing.Hash) (
 		return zero, ErrSession
 	}
 	b := s.store.bound
-	if err := b.check(ctx, b.name, true); err != nil {
+	if err := b.check(ctx, b.name, false); err != nil {
 		return zero, err
 	}
 	repo, err := s.store.open(ctx, b.name)
@@ -37,6 +39,9 @@ func (s *RepoSession) PlanMerge(ctx context.Context, base, head plumbing.Hash) (
 	trees := map[plumbing.Hash]plumbing.Hash{}
 	ancestor, err := sessionMergeBase(ctx, base, head, func(h plumbing.Hash) (*object.Commit, error) {
 		c, e := repo.CommitObject(h)
+		if h == head && errors.Is(e, plumbing.ErrObjectNotFound) {
+			return nil, ErrMergeHeadNotFound
+		}
 		if e == nil {
 			if c.TreeHash.IsZero() {
 				return nil, ErrSession

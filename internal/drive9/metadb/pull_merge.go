@@ -78,11 +78,15 @@ func (t *pullRequest) recover(ctx context.Context, p pull) (pull, error) {
 		if e != nil {
 			return pull{}, e
 		}
-		merged, e := t.repo.FastForward(ctx, plumbing.NewHash(p.merge), plumbing.NewHash(base))
-		if e != nil {
+		_, e = t.repo.PlanMerge(ctx, plumbing.NewHash(base), plumbing.NewHash(p.merge))
+		switch {
+		case errors.Is(e, gitstore.ErrNothingToMerge):
+			return t.resolve(ctx, p, true)
+		case e == nil, errors.Is(e, gitstore.ErrMultipleMergeBases), errors.Is(e, gitstore.ErrMergeHeadNotFound):
+			return t.resolve(ctx, p, false)
+		default:
 			return pull{}, e
 		}
-		return t.resolve(ctx, p, merged)
 	}
 	if err != nil {
 		return pull{}, err
