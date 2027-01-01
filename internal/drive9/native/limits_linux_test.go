@@ -25,7 +25,7 @@ func TestInvalidDescriptorLimitConsumesFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, err := StartAdapter(t.Context(), dev, nil, adapter.Launch{}, n)
+		p, err := testAdapter(t.Context(), dev, nil, adapter.Launch{}, adapterCommand(adapter.Launch{}, n))
 		if p != nil || err != syscall.EINVAL || dev.Fd() != ^uintptr(0) {
 			t.Fatal("adapter cleanup", err)
 		}

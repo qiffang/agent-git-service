@@ -96,6 +96,15 @@ func (s *stmt) Query([]driver.Value) (driver.Rows, error) { panic("legacy query"
 func (s *stmt) ExecContext(_ context.Context, args []driver.NamedValue) (driver.Result, error) {
 	f := s.f
 	f.execs++
+	if s.q == expireSessions {
+		if len(args) != 3 || args[2].Value.(int64) <= 0 {
+			f.t.Fatal("invalid expiry")
+		}
+		if f.fail == expireSessions {
+			return nil, io.EOF
+		}
+		return driver.RowsAffected(0), nil
+	}
 	if f.job != nil {
 		return f.job.exec(s.q, args)
 	}
@@ -476,7 +485,7 @@ func TestOpenSettings(t *testing.T) {
 }
 
 func TestAuditShape(t *testing.T) {
-	for _, q := range []string{lockPullNumber, advancePullNumber, insertPull, pullByNumber, pullByPair, pullList, pullByState, stageMerge, resolveMerge, dueJobs, lockPolicyJob, updatePolicyJob, firstDue, ensureWake, lockChange, putPending, advanceSession, lockProtection, putProtection, replaceProtection, deleteProtection, lockDue, setDue, listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, retryRepo, finishRepo, ownerSpace, lockOwner, insertSubject, insertOwner, incrementSequence, gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
+	for _, q := range []string{expireSessions, lockPullNumber, advancePullNumber, insertPull, pullByNumber, pullByPair, pullList, pullByState, stageMerge, resolveMerge, dueJobs, lockPolicyJob, updatePolicyJob, firstDue, ensureWake, lockChange, putPending, advanceSession, lockProtection, putProtection, replaceProtection, deleteProtection, lockDue, setDue, listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, retryRepo, finishRepo, ownerSpace, lockOwner, insertSubject, insertOwner, incrementSequence, gate, lockGate, mapping, pinned, claim, advance, record, change, isolation, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt} {
 		if audit(q) != nil {
 			t.Error(q)
 		}

@@ -21,6 +21,7 @@ import (
 
 type auth struct {
 	admitted atomic.Int32
+	checked  atomic.Int32
 	revoked  atomic.Bool
 }
 
@@ -30,6 +31,7 @@ func (a *auth) Admit(context.Context, *pb.SessionStart) (uint64, error) {
 }
 
 func (a *auth) Check(ctx context.Context, s *pb.SessionStart, v uint64) error {
+	a.checked.Add(1)
 	if a.revoked.Load() || v != 9 || s.Scope.FsId != "ws" {
 		return ErrProtocol
 	}
@@ -150,7 +152,7 @@ func TestEpochBinding(t *testing.T) {
 }
 
 func TestResponse(t *testing.T) {
-	s, w, _, _ := setup(t, func(ctx context.Context, op *Operation) error {
+	s, w, auth, _ := setup(t, func(ctx context.Context, op *Operation) error {
 		op.Start().Scope.FsId = "other"
 		if op.Start().Scope.FsId != "ws" || op.WriteBody(nil, true) == nil || op.Respond(200, map[string]*pb.HeaderValues{"X": {Values: []string{"a\rb"}}}) == nil {
 			return ErrProtocol
@@ -168,12 +170,28 @@ func TestResponse(t *testing.T) {
 	if e := s.Handle(w); e != nil {
 		t.Fatal(e)
 	}
+	if auth.checked.Load() != 2 {
+		t.Fatal("expected one admission and one response check", auth.checked.Load())
+	}
 	if len(w.out) != 6 || (<-w.out).GetStarted().GetMetaAuthEpoch() != 9 || (<-w.out).GetHttpBodyCredit().GetChunks() != 4 || (<-w.out).GetHttpResponseHead().GetStatusCode() != 200 {
 		t.Fatal("response framing")
 	}
 	b, c := (<-w.out).GetHttpResponseChunk(), (<-w.out).GetHttpResponseChunk()
 	if string(b.Data) != "1234" || b.Eof || string(c.Data) != "5" || !c.Eof || !(<-w.out).GetFinish().GetCompleted() {
 		t.Fatal(b, c)
+	}
+}
+
+func TestExpiredAuthorization(t *testing.T) {
+	var a *auth
+	s, w, authority, _ := setup(t, func(ctx context.Context, op *Operation) error {
+		a.revoked.Store(true)
+		time.Sleep(910 * time.Millisecond)
+		return op.mux.guard()
+	})
+	a = authority
+	if err := s.Handle(w); err == nil || a.checked.Load() != 2 {
+		t.Fatal(err, a.checked.Load())
 	}
 }
 

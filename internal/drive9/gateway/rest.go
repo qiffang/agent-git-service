@@ -45,10 +45,6 @@ var restRoutes = [...]string{
 	"PUT " + repoPath + "/pulls/{number}/merge",
 }
 
-// RESTRoutes exports the contract for route audits. The dispatcher still
-// rejects every operation without a handler.
-func RESTRoutes() []string { return append([]string(nil), restRoutes[:]...) }
-
 // ParseREST accepts the path after Drive9 has removed the space prefix.
 // Never clean, unescape or resolve an ambiguous segment a second time.
 func ParseREST(method, path string) (RESTRequest, error) {

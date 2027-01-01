@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -10,45 +11,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 )
-
-// RecoverySource reauthorizes a durable work item and loads the exact
-// publication submitted to Drive9, including any non-atomic subset.
-// For a full policy denial load zero updates, not the original push.
-// Only an empty ABORTED result confirms zero published refs in this case.
-// It conveys no information about object cleanup.
-// The client must be pinned to the configured private regional endpoint.
-type RecoverySource interface {
-	PendingPublication(context.Context) (*pb.QueryOperationResultRequest, receive.Intent, error)
-}
-
-// Recover queries a single durable result. It never retries a publication.
-// A nil map and nil error denotes a confirmed abort. Any error keeps the
-// pending record and its write fence intact.
-func (s *Server) Recover(ctx context.Context, source RecoverySource, client pb.Drive9GitBackendClient) (map[string]bool, error) {
-	if source == nil || client == nil || ctx.Err() != nil {
-		return nil, receive.ErrUnknown
-	}
-	req, i, e := source.PendingPublication(ctx)
-	if e != nil || !parentID(req.GetOpId()) || len(i.Updates) > 4096 {
-		return nil, receive.ErrUnknown
-	}
-	result, e := s.queryResult(ctx, req, client)
-	if e != nil {
-		return nil, e
-	}
-	switch result.Outcome {
-	case pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED:
-		if len(i.Updates) == 0 {
-			return nil, receive.ErrUnknown
-		}
-		return validateRefs(i, result.RefStatuses)
-	case pb.OperationOutcome_OPERATION_OUTCOME_ABORTED:
-		if len(result.RefStatuses) == 0 {
-			return nil, nil
-		}
-	}
-	return nil, receive.ErrUnknown
-}
 
 // CreationSource reauthorizes and loads the original operation ID from
 // the durable reservation, never from the retrying HTTP request.
@@ -69,7 +31,10 @@ func (s *Server) RecoverCreation(ctx context.Context, source CreationSource, cli
 		return unknown, receive.ErrUnknown
 	}
 	result, e := s.queryResult(ctx, req, client)
-	if e != nil || len(result.RefStatuses) != 0 {
+	if e != nil {
+		return unknown, e
+	}
+	if len(result.RefStatuses) != 0 {
 		return unknown, receive.ErrUnknown
 	}
 	switch result.Outcome {
@@ -80,6 +45,8 @@ func (s *Server) RecoverCreation(ctx context.Context, source CreationSource, cli
 	}
 }
 
+var ErrOperationExpired = errors.New("operation result expired")
+
 func (s *Server) queryResult(ctx context.Context, req *pb.QueryOperationResultRequest, client pb.Drive9GitBackendClient) (*pb.QueryOperationResultResponse, error) {
 	if ctx.Err() != nil || req == nil || !clean(req.TenantId) || !clean(req.FsId) || !clean(req.OpId) || req.FsGeneration < 1 {
 		return nil, receive.ErrUnknown
@@ -87,7 +54,13 @@ func (s *Server) queryResult(ctx context.Context, req *pb.QueryOperationResultRe
 	binding := fmt.Sprintf("result|%s|%s|%s|%d", req.OpId, req.TenantId, req.FsId, req.FsGeneration)
 	ctx = metadata.NewOutgoingContext(ctx, nil)
 	result, e := client.QueryOperationResult(ctx, req, grpc.PerRPCCredentials(s.credentials(binding)))
-	if e != nil || ctx.Err() != nil || result == nil || result.ErrorCode != "" {
+	if e != nil || ctx.Err() != nil || result == nil {
+		return nil, receive.ErrUnknown
+	}
+	if result.ErrorCode == "ERR_OPERATION_EXPIRED" && result.Outcome == pb.OperationOutcome_OPERATION_OUTCOME_UNKNOWN && len(result.RefStatuses) == 0 {
+		return nil, ErrOperationExpired
+	}
+	if result.ErrorCode != "" {
 		return nil, receive.ErrUnknown
 	}
 	return result, nil

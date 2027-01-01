@@ -78,7 +78,7 @@ func supervisedHTTP(ctx context.Context, path string, pin bool, files *kernelFil
 	if pin && gate != nil {
 		return errors.New("namespace pin fixture requires read mode")
 	}
-	resources := Resources{MemoryBytes: 256 << 20, Processes: 64, FileDescriptors: limits.FileDescriptors, TmpBytes: 16 << 20, BytesPerSecond: 1 << 20}
+	resources := Resources{MemoryBytes: 256 << 20, Processes: 64, FileDescriptors: limits.FileDescriptors, TmpBytes: 16 << 20}
 	pool, err := NewPool(resources, resources)
 	if err != nil {
 		return err

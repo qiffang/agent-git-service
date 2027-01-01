@@ -96,6 +96,16 @@ func TestTiDBAdmission(t *testing.T) {
 		}
 		replicas = append(replicas, a)
 	}
+	// The losing admission must roll back its cleanup with the duplicate claim.
+	for i := 0; i < 34; i++ {
+		fs := k.fs
+		if i == 33 {
+			fs = "other"
+		}
+		if _, err := setup.ExecContext(ctx, claim, k.tenant, fs, fmt.Sprintf("%064d", i), 1, "old", i+1, 1, 1, "credential_lineage", sub, make([]byte, 32)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var wins atomic.Int32
 	var wg sync.WaitGroup
 	start := make(chan struct{})
@@ -114,6 +124,12 @@ func TestTiDBAdmission(t *testing.T) {
 	wg.Wait()
 	if wins.Load() != 1 {
 		t.Fatal("single-use admission", wins.Load())
+	}
+	for fs, want := range map[string]int{k.fs: 33, "other": 34} {
+		var count, last int
+		if err := setup.QueryRowContext(ctx, "SELECT COUNT(*),MAX(expires_ms) FROM ags_sessions WHERE tenant_id=? AND fs_id=? AND expires_ms<?", k.tenant, fs, expiry).Scan(&count, &last); err != nil || count != 1 || last != want {
+			t.Fatal(fs, count, last, err)
+		}
 	}
 	if e := replicas[1].Check(ctx, req, 1); e != nil {
 		t.Fatal(e)

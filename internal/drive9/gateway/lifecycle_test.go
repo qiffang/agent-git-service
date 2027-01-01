@@ -8,7 +8,7 @@ import (
 
 	"github.com/go-git/go-git/v5/plumbing"
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
-	"github.com/ngaut/agent-git-service/internal/gitstore"
+	"github.com/ngaut/agent-git-service/internal/drive9/receive"
 )
 
 type ordered struct{ second string }
@@ -85,7 +85,8 @@ func TestDrain(t *testing.T) {
 				case "failed":
 					_, e = r.Call(ctx, &pb.FsRequest{Op: &pb.FsRequest_Fsync{Fsync: &pb.FsFsyncOp{HandleId: 1}}})
 				case "denied":
-					if err := r.PublishRef(ctx, "refs/heads/main", plumbing.ZeroHash, plumbing.Hash{1}); !errors.Is(err, gitstore.ErrRefChanged) {
+					const ref = "refs/heads/main"
+					if got, err := r.publish(ctx, receive.Intent{Atomic: true, Updates: []receive.Update{{Ref: ref, Old: plumbing.ZeroHash.String(), New: plumbing.Hash{1}.String()}}}, "go_commit"); err != nil || got[ref] {
 						t.Error(err)
 					}
 				}

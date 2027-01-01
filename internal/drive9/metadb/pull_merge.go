@@ -70,6 +70,20 @@ func (t *pullRequest) resolve(ctx context.Context, p pull, committed bool) (pull
 
 func (t *pullRequest) recover(ctx context.Context, p pull) (pull, error) {
 	sha, err := t.server.RecoverMerge(ctx, pendingPull{t.st, p}, t.backend)
+	if errors.Is(err, gateway.ErrOperationExpired) {
+		base, e := t.repo.HeadSHA(ctx, p.Base.Ref)
+		if errors.Is(e, plumbing.ErrReferenceNotFound) {
+			return t.resolve(ctx, p, false)
+		}
+		if e != nil {
+			return pull{}, e
+		}
+		merged, e := t.repo.FastForward(ctx, plumbing.NewHash(p.merge), plumbing.NewHash(base))
+		if e != nil {
+			return pull{}, e
+		}
+		return t.resolve(ctx, p, merged)
+	}
 	if err != nil {
 		return pull{}, err
 	}

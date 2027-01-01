@@ -88,7 +88,7 @@ func TestDrive9Peer(t *testing.T) {
 		if strings.HasPrefix(op.start.OpId, "pack_") {
 			return op.pushHTTP(ctx, peerBranchPolicy{policy{"repo"}}, testNativePool(), readGroup{}, ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 4096}, peerPush(dir, socket))
 		}
-		p, e := op.Push(ctx, policy{"repo"})
+		p, e := op.push(ctx, policy{"repo"}, nil)
 		if e != nil {
 			return e
 		}
@@ -97,7 +97,7 @@ func TestDrive9Peer(t *testing.T) {
 		if e != nil || len(data) != int(op.start.HttpRequest.ContentLength) {
 			return ErrProtocol
 		}
-		if _, e = p.Files.Stat("HEAD"); e != nil {
+		if _, e = op.mux.bound[1].fs.Stat("HEAD"); e != nil {
 			return e
 		}
 		if e = op.Respond(200, nil); e != nil {

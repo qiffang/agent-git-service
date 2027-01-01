@@ -20,7 +20,7 @@ import (
 )
 
 func TestHookRelay(t *testing.T) {
-	for _, mode := range []string{"ok", "denied", "no-hook", "malformed", "unknown", "cancel"} {
+	for _, mode := range []string{"slow", "ok", "denied", "no-hook", "malformed", "unknown", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -28,10 +28,13 @@ func TestHookRelay(t *testing.T) {
 			calls := 0
 			gate, err := receive.New(receive.Intent{Updates: []receive.Update{u}}, func(context.Context, receive.Intent) (map[string]bool, error) {
 				calls++
+				if mode == "slow" {
+					time.Sleep(2200 * time.Millisecond)
+				}
 				if mode == "unknown" {
 					return nil, io.ErrUnexpectedEOF
 				}
-				return map[string]bool{u.Ref: mode == "ok"}, nil
+				return map[string]bool{u.Ref: mode == "ok" || mode == "slow"}, nil
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -61,7 +64,7 @@ func TestHookRelay(t *testing.T) {
 					return e
 				}
 				defer c.Close()
-				if e = c.SetDeadline(time.Now().Add(3 * time.Second)); e != nil {
+				if e = c.SetDeadline(time.Now().Add(5 * time.Second)); e != nil {
 					return e
 				}
 				if mode == "malformed" {
@@ -90,11 +93,11 @@ func TestHookRelay(t *testing.T) {
 				return e
 			})
 			serverErr := <-result
-			success := mode == "ok" || mode == "denied" || mode == "no-hook"
+			success := mode == "ok" || mode == "slow" || mode == "denied" || mode == "no-hook"
 			if (err == nil) != success || (serverErr == nil) != success || ctx.Err() != nil {
 				t.Fatal(err, serverErr, ctx.Err())
 			}
-			if (calls == 1) != (mode == "ok" || mode == "denied" || mode == "unknown") {
+			if (calls == 1) != (mode == "ok" || mode == "slow" || mode == "denied" || mode == "unknown") {
 				t.Fatal(calls)
 			}
 		})

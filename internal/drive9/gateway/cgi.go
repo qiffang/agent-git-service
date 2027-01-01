@@ -10,17 +10,6 @@ import (
 	"github.com/ngaut/agent-git-service/internal/drive9/native"
 )
 
-// CGIEnvironment supplies the entire child environment. The launcher
-// runs the immutable image's git-http-backend with /repo.git mounted.
-// For a chunked request length is measured after bounded private spooling.
-func (op *Operation) CGIEnvironment(length int64) ([]string, error) {
-	req, err := op.cgiRequest(length)
-	if err != nil {
-		return nil, err
-	}
-	return req.Environment(), nil
-}
-
 func (op *Operation) cgiRequest(length int64) (native.CGI, error) {
 	if op == nil || op.start.GetLimits() == nil {
 		return native.CGI{}, ErrProtocol
@@ -30,7 +19,7 @@ func (op *Operation) cgiRequest(length int64) (native.CGI, error) {
 		return native.CGI{}, e
 	}
 	h := op.start.HttpRequest
-	if h.ContentLength < -1 || length < 0 || length > op.start.Limits.MaxPushBytes || h.ContentLength >= 0 && h.ContentLength != length || h.HasBody != (length > 0) || r.Discovery != (length == 0) {
+	if h.ContentLength < -1 || length < -1 || length > op.start.Limits.MaxPushBytes || h.ContentLength >= 0 && h.ContentLength != length || h.HasBody != (length != 0) || r.Discovery != (length == 0) {
 		return native.CGI{}, ErrProtocol
 	}
 	service := r.service()

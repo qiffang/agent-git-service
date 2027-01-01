@@ -271,8 +271,8 @@ func testDirections(t *testing.T, cfg Transport) {
 	if e != nil || out.GetMetaAuthEpoch() != 10 {
 		t.Fatal(out, e)
 	}
-	st, e := pair.Gateway.Recover(ctx, &recoveryFixture{t: t}, pb.NewDrive9GitBackendClient(pair.Backend))
-	if e != nil || st != nil {
+	st, e := pair.Gateway.queryResult(ctx, (&recoveryFixture{t: t}).request(), pb.NewDrive9GitBackendClient(pair.Backend))
+	if e != nil || st.GetOutcome() != pb.OperationOutcome_OPERATION_OUTCOME_ABORTED {
 		t.Fatal(e, st)
 	}
 }

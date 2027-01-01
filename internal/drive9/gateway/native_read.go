@@ -17,7 +17,7 @@ import (
 )
 
 // ReadLimits are reserved by the execution group, never selected by the
-// client. BodyBytes bounds private negotiation and chunked push buffers.
+// client. BodyBytes bounds private upload-pack negotiation buffers.
 type ReadLimits struct {
 	UID, GID, IDBytes uint32
 	TmpBytes          uint64
@@ -83,6 +83,9 @@ func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group nati
 			}
 		}
 		binding, e := open(active)
+		if errors.As(e, &cgi.refusal) {
+			return nil
+		}
 		if e != nil {
 			return e
 		}
@@ -115,12 +118,16 @@ func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group nati
 	if err != nil {
 		return op.capacityError(err)
 	}
+	if cgi.refusal.status != 0 {
+		return op.RespondREST(cgi.refusal.status, nil)
+	}
 	return op.WriteBody(nil, true)
 }
 
 // The operation owns pipe allocation. Pool calls Verify only after it and
 // both I/O goroutines have joined, including on partial setup or cancellation.
 type cgiGroup struct {
+	refusal bindFailure
 	native.Group
 	pipes    []*os.File
 	closeErr error

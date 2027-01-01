@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"time"
 
 	"github.com/ngaut/agent-git-service/internal/drive9/receive"
 )
@@ -29,12 +28,7 @@ func servePublication(ctx context.Context, conn net.Conn, gate *receive.Gate) er
 		}
 		return ctx.Err()
 	case 1:
-		if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
-			return err
-		}
-		publish, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		return gate.Serve(publish, conn, conn)
+		return gate.Serve(ctx, conn, conn)
 	default:
 		return receive.ErrProtocol
 	}
@@ -56,13 +50,7 @@ func runWithHook(l net.Listener, parent net.Conn, run func() error) error {
 		}
 		l.Close()
 
-		deadline := time.Now().Add(2 * time.Second)
-		if err = c.SetDeadline(deadline); err == nil {
-			err = parent.SetDeadline(deadline)
-		}
-		if err == nil {
-			_, err = parent.Write([]byte{1})
-		}
+		_, err = parent.Write([]byte{1})
 		if err == nil {
 			err = receive.Relay(c, c, parent)
 		}

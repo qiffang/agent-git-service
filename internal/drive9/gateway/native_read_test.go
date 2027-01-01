@@ -25,7 +25,7 @@ func (readGroup) ClosePipes() error           { return nil }
 func (g readGroup) Verify() error             { return g.verify }
 
 func TestNativeReadHTTP(t *testing.T) {
-	for _, name := range []string{"discovery", "upload", "writable", "receive", "overflow", "declared", "stalled", "bad CGI", "exit", "cleanup", "invalid-header", "denied", "nil-binding", "close-error"} {
+	for _, name := range []string{"frozen", "discovery", "upload", "writable", "receive", "overflow", "declared", "stalled", "bad CGI", "exit", "cleanup", "invalid-header", "denied", "nil-binding", "close-error"} {
 		t.Run(name, func(t *testing.T) {
 			st := discovery()
 			st.Limits = &pb.SessionLimits{MaxPushBytes: 128}
@@ -35,6 +35,9 @@ func TestNativeReadHTTP(t *testing.T) {
 			opened, closed := 0, 0
 			open := func(context.Context) (io.Closer, error) {
 				opened++
+				if name == "frozen" {
+					return nil, failedBind("ERR_REPO_FROZEN")
+				}
 				if name == "denied" {
 					return nil, ErrDenied
 				}
@@ -108,6 +111,12 @@ func TestNativeReadHTTP(t *testing.T) {
 				}
 				return nil
 			})
+			if name == "frozen" {
+				if err != nil || called || w.next(t).GetHttpResponseHead().GetStatusCode() != 403 || !op.res.complete() {
+					t.Fatal(err, called)
+				}
+				return
+			}
 			success := name == "discovery" || name == "upload"
 			wantRun := success || name == "bad CGI" || name == "exit" || name == "cleanup" || name == "close-error"
 			wantClose := wantRun || name == "writable" || name == "stalled" || name == "overflow"
@@ -231,8 +240,8 @@ func TestBusyPushBeforeBind(t *testing.T) {
 }
 
 func testNativePool() *native.Pool {
-	total := native.Resources{MemoryBytes: 8 << 30, Processes: 256, FileDescriptors: 1024, TmpBytes: 16 << 20, BytesPerSecond: 8 << 20}
-	slot := native.Resources{MemoryBytes: 1 << 30, Processes: 32, FileDescriptors: 128, TmpBytes: 2 << 20, BytesPerSecond: 1 << 20}
+	total := native.Resources{MemoryBytes: 8 << 30, Processes: 256, FileDescriptors: 1024, TmpBytes: 16 << 20}
+	slot := native.Resources{MemoryBytes: 1 << 30, Processes: 32, FileDescriptors: 128, TmpBytes: 2 << 20}
 	p, err := native.NewPool(total, slot)
 	if err != nil {
 		panic(err)

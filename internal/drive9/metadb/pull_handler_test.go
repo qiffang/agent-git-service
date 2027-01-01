@@ -43,6 +43,9 @@ func (w *pullWire) object(typ plumbing.ObjectType, data string) string {
 func (w *pullWire) QueryOperationResult(_ context.Context, r *pb.QueryOperationResultRequest, _ ...grpc.CallOption) (*pb.QueryOperationResultResponse, error) {
 	w.calls = append(w.calls, r.OpId)
 	out := &pb.QueryOperationResultResponse{Outcome: pb.OperationOutcome_OPERATION_OUTCOME_UNKNOWN}
+	if strings.HasPrefix(w.mode, "expired-") {
+		out.ErrorCode = "ERR_OPERATION_EXPIRED"
+	}
 	if r.OpId == "old" && (w.mode == "retry" || strings.HasSuffix(w.mode, "-aborted")) {
 		out.Outcome = pb.OperationOutcome_OPERATION_OUTCOME_ABORTED
 	}
@@ -148,7 +151,7 @@ func TestPullStream(t *testing.T) {
 		{"conflict", "PUT", "/1/merge", "", 405, 0},
 		{"invalid", "PUT", "/1/merge", "{", 400, 0},
 		{"unsupported", "PUT", "/1/merge", `{"sha":1}`, 422, 0},
-		{"list", "GET", "", "", 200, 0}, {"denied", "GET", "", "", 404, 0}, {"pending", "GET", "", "", 503, 0}, {"detail", "GET", "/1", "", 200, 0}, {"missing", "GET", "/1", "", 404, 0},
+		{"expired-in", "GET", "/1", "", 200, 0}, {"expired-out", "GET", "/1", "", 200, 0}, {"expired-error", "GET", "/1", "", 503, 0}, {"list", "GET", "", "", 200, 0}, {"denied", "GET", "", "", 404, 0}, {"pending", "GET", "", "", 200, 0}, {"detail", "GET", "/1", "", 200, 0}, {"missing", "GET", "/1", "", 404, 0},
 		{"create", "POST", "", create, 201, 0}, {"duplicate", "POST", "", create, 422, 0}, {"cross", "POST", "", strings.Replace(create, "topic", "other:topic", 1), 422, 0}, {"readonly", "POST", "", create, 403, 0}, {"archived", "POST", "", create, 403, 0},
 		{"ok", "PUT", "/1/merge", "", 200, 1}, {"cas", "PUT", "/1/merge", "{}", 405, 1}, {"retry", "PUT", "/1/merge", "", 503, 1}, {"unknown", "PUT", "/1/merge", "", 503, 0}, {"wrong", "PUT", "/1/merge", `{"sha":"` + strings.Repeat("a", 40) + `"}`, 409, 0},
 	} {
@@ -199,6 +202,15 @@ func TestPullStream(t *testing.T) {
 				}
 				if strings.HasSuffix(tc.mode, "-committed") || strings.HasSuffix(tc.mode, "-aborted") || strings.HasSuffix(tc.mode, "-unknown") || tc.mode == "pending" || tc.mode == "retry" || tc.mode == "unknown" {
 					p.pending, p.merge, p.head, p.base = "old", strings.Repeat("c", 40), head, base
+				}
+				if strings.HasPrefix(tc.mode, "expired-") {
+					p.pending, p.merge, p.head, p.base = "old", head, head, base
+					if tc.mode == "expired-in" {
+						w.files["refs/heads/main"] = []byte(w.object(plumbing.CommitObject, "tree "+tree+"\nparent "+head+"\n\nnew") + "\n")
+					}
+					if tc.mode == "expired-error" {
+						delete(w.files, "objects/"+base[:2]+"/"+base[2:])
+					}
 				}
 				if tc.mode == "same-committed" {
 					p.pending = "op"
@@ -251,7 +263,7 @@ func TestPullStream(t *testing.T) {
 				if strings.Join(w.calls, ",") != "old,op" || f.owner.pr.pending != "op" {
 					t.Fatal(w.calls, f.owner.pr)
 				}
-			case "archived-committed", "archived-aborted", "detail-committed", "detail-aborted", "merge-committed", "create-committed", "create-aborted":
+			case "expired-in", "expired-out", "archived-committed", "archived-aborted", "detail-committed", "detail-aborted", "merge-committed", "create-committed", "create-aborted":
 				if strings.Join(w.calls, ",") != "old" || f.owner.pr.pending != "" {
 					t.Fatal(w.calls, f.owner.pr)
 				}
@@ -259,7 +271,7 @@ func TestPullStream(t *testing.T) {
 				if !strings.Contains(string(w.body), head) {
 					t.Fatal(string(w.body))
 				}
-			case "unknown", "create-unknown", "detail-unknown":
+			case "expired-error", "unknown", "create-unknown", "detail-unknown":
 				if strings.Join(w.calls, ",") != "old" || f.owner.pr.pending != "old" {
 					t.Fatal(w.calls, f.owner.pr)
 				}
@@ -268,7 +280,7 @@ func TestPullStream(t *testing.T) {
 					t.Fatal(w.calls)
 				}
 			}
-			if f.owner.pr.Merged != (tc.mode == "archived-committed" || tc.mode == "ok" || tc.mode == "same-committed" || tc.mode == "detail-committed" || tc.mode == "merge-committed") || (tc.mode == "late disabled" || tc.mode == "late archive" || tc.mode == "cas" || tc.mode == "late signature") && f.owner.pr.pending != "" {
+			if f.owner.pr.Merged != (tc.mode == "expired-in" || tc.mode == "archived-committed" || tc.mode == "ok" || tc.mode == "same-committed" || tc.mode == "detail-committed" || tc.mode == "merge-committed") || (tc.mode == "late disabled" || tc.mode == "late archive" || tc.mode == "cas" || tc.mode == "late signature") && f.owner.pr.pending != "" {
 				t.Fatal(f.owner.pr)
 			}
 		})

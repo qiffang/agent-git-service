@@ -18,9 +18,6 @@ func main() {
 		os.Exit(1)
 	}
 	defer c.Close()
-	if err := c.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		os.Exit(1)
-	}
 	if err := receive.Relay(os.Stdin, os.Stdout, c); err != nil {
 		os.Exit(1)
 	}

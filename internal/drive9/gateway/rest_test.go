@@ -13,7 +13,7 @@ func TestRESTRoutes(t *testing.T) {
 		verb, suffix, _ := strings.Cut(entry, " ")
 		want = append(want, verb+" "+base+suffix)
 	}
-	got := RESTRoutes()
+	got := append([]string(nil), restRoutes[:]...)
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

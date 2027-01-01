@@ -185,7 +185,7 @@ func (failedPublication) Send(*pb.AGSFrame) error { return io.ErrClosedPipe }
 func TestPublicationDispatch(t *testing.T) {
 	for _, denied := range []bool{false, true} {
 		ctx, cancel := context.WithCancelCause(t.Context())
-		m := &mux{ctx: ctx, cancel: cancel, wire: failedPublication{}, check: func(context.Context) error {
+		m := &mux{ctx: ctx, cancel: cancel, wire: failedPublication{}, check: func(context.Context, bool) error {
 			if denied {
 				return ErrDenied
 			}

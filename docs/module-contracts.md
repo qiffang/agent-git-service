@@ -265,11 +265,11 @@ this package.
 
 A repository bind requires whole-repository read access even on a write
 operation. The first publication seals mutation admission for that binding.
-RecoverySource must load a reauthorized pending record with the submitted
-subset. Recover performs a single result lookup over a private regional client.
-Never pass a caller-selected backend or work item. Retain the fence and
-pending record on any unknown result. Only a confirmed abort permits
-business-level reconsideration. Never reissue PublishRefs during recovery.
+Read pending merges as open in lists. Detail, duplicate creation and merge
+requests query the original operation through the configured backend.
+Keep the fence on unknown results. For an expired result, check whether
+the pending merge is reachable from the current base. Retain the fence
+on lookup or traversal errors. Never reissue PublishRefs during recovery.
 
 Authority returns ErrDenied for explicit denials. Unavailable dependencies
 and internal timeouts yield 503 during admission. Parent cancellation stops
@@ -399,6 +399,10 @@ the credential, workspace state and scopes, reject pending revocations
 and coordinate subsequent changes through both epochs and stream cancellation.
 AGS makes no cross-service query while holding its gate lock.
 
+Admission deletes at most 32 expired sessions for the same tenant and
+filesystem. Within one stream and epoch, reuse successful metadata checks
+for less than 900 ms from their start. Always check again before binding,
+publishing refs or sending the response head.
 On admission and each subsequent check, validate the request deadline,
 canonical route and action scope. Require nonempty frozen refs only on
 receive-pack POST. Check the local permission shard, personal user and
@@ -410,9 +414,9 @@ repositories allow reads only. Disabled repositories deny both.
 
 ### Smart HTTP CGI bridge
 
-After authorization and repository binding, CGIEnvironment builds a fresh
-environment for git-http-backend in the private group. Supply the measured
-decompressed length, including for chunked input. Server must preserve the
+After authorization and repository binding, the gateway builds a fresh
+environment for git-http-backend in the private group. Stream chunked receive-pack without CONTENT_LENGTH.
+Measure upload-pack after bounded buffering. Server must preserve the
 single matching POST Content-Type and optional single Git-Protocol header.
 Forward up to 8192 bytes of Git extra parameters of printable ASCII.
 ForwardCGI excludes receive-pack POST entirely. Push status requires a
@@ -525,8 +529,9 @@ roll back the transition. These tables belong to the isolated v4 schema.
 On another discovery, query the original creation outside transactions.
 A committed result permits a read-only bind after marking ready. An
 aborted result permits swapping the pending operation for a new creation
-ID without changing the repo ID. An unknown or expired result holds the
-reservation. Concurrent changes invalidate stale transitions. Recovery
+ID without changing the repo ID. On expiry, rebind create-if-missing using the same repo ID and
+original default branch under a new authorized operation. Other unknown
+results hold the reservation. Concurrent changes invalidate stale transitions. Recovery
 is request-driven here. Background reconciliation, migration of existing
 names, production authorization and listener wiring remain outstanding.
 
@@ -636,7 +641,7 @@ limit wins. Git inherits this ceiling. This limits new descriptor numbers
 per process. It does not close existing descriptors or enforce an aggregate
 group quota. Deploy the launcher and both helpers from the same build.
 
-Linux native.StartAdapter consumes an already mounted device descriptor.
+The Linux adapter launcher consumes an already mounted device descriptor.
 The caller supplies a deadline covering the operation. The child receives
 the device, a private Unix socket and two pipes, an empty environment and
 the configured unprivileged identity. The supervisor must abort active Git
@@ -761,7 +766,9 @@ and the operation's frozen Gate. Init record version 2 carries only this
 method. Its private Unix socket pair uses child FD 9 (close-on-exec).
 After entering the private root and dropping privileges, init accepts one
 hook on /run/ags/publish.sock in an operation-local 4 KiB tmpfs. Init
-signals byte 1 before relaying the bounded proc-receive exchange. If Git
+signals byte 1 before relaying the bounded proc-receive exchange.
+The operation deadline covers publication. Only the socket dial and
+policy lookup have independent two-second limits. If Git
 exits before connecting, init sends byte 0 followed by EOF. This permits
 only a report denying every ref. The caller must still check FinishCGI
 after process and cleanup success. A missing marker, bad exchange or
@@ -769,10 +776,9 @@ unconfirmed publication aborts the operation. Read-only version 1
 receives neither this mount nor the publication channel.
 
 Operation.PushHTTP reserves the native slot before freezing the request.
-It owns and closes the primary binding. A declared request length streams
-under MaxPushBytes. For unknown lengths, BodyBytes also bounds the private
-in-memory replay. The publication callback waits for successful input EOF
-and pipe close. Reserve memory for the request prefix, bounded replay,
+It owns and closes the primary binding. Both known and unknown lengths stream
+under MaxPushBytes. The publication callback waits for successful input EOF
+and pipe close. Reserve memory for the request prefix,
 8 KiB CGI headers, 2 MiB status and parsing/allocation overhead. No headers
 or status may leave the gateway until process exit, group cleanup and
 FinishCGI verification against the same gate. A missing confirmation is
@@ -872,7 +878,7 @@ omit all three for plaintext on the private network.
 
 Positive decimal overrides under DRIVE9_AGS_ default to EXEC_UID and
 EXEC_GID 65534, MAX_SLOTS 4 (1–8), SLOT_MEMORY_BYTES 536870912,
-SLOT_TMP_BYTES and SLOT_BPS 67108864, SLOT_PIDS 64, SLOT_FDS 256,
+SLOT_TMP_BYTES 67108864, SLOT_PIDS 64, SLOT_FDS 256,
 LIMIT_TMP_BYTES 33554432 and LIMIT_BODY_BYTES 67108864.
 The command validates budgets and opens the metadata connector before
 listening. Database and backend connections are lazy.

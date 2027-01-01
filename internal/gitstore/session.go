@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -19,11 +18,11 @@ var ErrSession = errors.New("repository session unavailable")
 
 // RepositoryStream is created by trusted ingress for one immutable repository.
 // Every operation (including file handles) enforces expiry on the server.
-// Object writes must be immutable and acknowledged before PublishRef.
+
 type RepositoryStream interface {
 	Filesystem() billy.Filesystem
 	Check(context.Context, bool) error
-	PublishRef(ctx context.Context, ref string, old, new plumbing.Hash) error
+
 	Close() error
 }
 
@@ -168,42 +167,4 @@ func (s *RepoSession) HeadSHA(ctx context.Context, branch string) (string, error
 		return "", err
 	}
 	return sha, nil
-}
-
-// Prepare writes immutable objects but leaves publication to the caller so
-// it can durably record the intent before advancing a branch.
-func (s *RepoSession) Prepare(ctx context.Context, branch, message string, changes []FileMutation, at time.Time) (PreparedCommit, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closing.Load() || s.store == nil || plumbing.NewBranchReferenceName(branch).Validate() != nil {
-		return PreparedCommit{}, ErrSession
-	}
-	b := s.store.bound
-	if err := b.check(ctx, b.name, true); err != nil {
-		return PreparedCommit{}, err
-	}
-	p, err := s.store.PrepareCommitFilesAt(ctx, b.name, branch, message, changes, at)
-	if err != nil {
-		return PreparedCommit{}, err
-	}
-	if err = b.check(ctx, b.name, true); err != nil {
-		return PreparedCommit{}, err
-	}
-	return p, nil
-}
-
-func (s *RepoSession) Publish(ctx context.Context, branch string, p PreparedCommit) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closing.Load() || s.store == nil || plumbing.NewBranchReferenceName(branch).Validate() != nil {
-		return ErrSession
-	}
-	b := s.store.bound
-	if _, ok := p.trustedFor(s.store, b.name+"\x00"+branch); !ok {
-		return ErrSession
-	}
-	if err := b.check(ctx, b.name, true); err != nil {
-		return err
-	}
-	return b.stream.PublishRef(ctx, plumbing.NewBranchReferenceName(branch).String(), p.parentHash, p.commitHash)
 }

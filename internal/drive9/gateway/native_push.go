@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 
@@ -41,22 +42,15 @@ func (op *Operation) pushHTTP(ctx context.Context, policy RepositoryPolicy, pool
 		defer stop()
 		delivered := make(chan struct{})
 		push, e := op.push(active, policy, delivered)
+		if errors.As(e, &cgi.refusal) {
+			return nil
+		}
 		if e != nil {
 			return e
 		}
 		defer push.Close()
 		session = push
-		body := push.Body
-		length := op.start.HttpRequest.ContentLength
-		if length == -1 {
-			var buf bytes.Buffer
-			if e = bufferCGI(&buf, body, limits.BodyBytes); e != nil {
-				return e
-			}
-			length = int64(buf.Len())
-			body = &buf
-		}
-		req, e := op.cgiRequest(length)
+		req, e := op.cgiRequest(op.start.HttpRequest.ContentLength)
 		if e != nil {
 			return e
 		}
@@ -68,7 +62,7 @@ func (op *Operation) pushHTTP(ctx context.Context, policy RepositoryPolicy, pool
 			return ErrProtocol
 		}
 		// Match cgiHeaders and Gate.Report budgets. Never stream unverified status.
-		return op.pipeCGI(active, cgi, body, delivered, func(src io.Reader) error {
+		return op.pipeCGI(active, cgi, push.Body, delivered, func(src io.Reader) error {
 			return bufferCGI(&report, src, pushReportBytes)
 		}, func(c context.Context, in, out *os.File) error {
 			return run(c, req, ep, l, native.LaunchLimits{TmpBytes: limits.TmpBytes, FileDescriptors: pool.Reservation().FileDescriptors}, in, out, push.trusted)
@@ -76,6 +70,9 @@ func (op *Operation) pushHTTP(ctx context.Context, policy RepositoryPolicy, pool
 	})
 	if err != nil {
 		return op.capacityError(err)
+	}
+	if cgi.refusal.status != 0 {
+		return op.RespondREST(cgi.refusal.status, nil)
 	}
 	return session.FinishCGI(&report, nil)
 }

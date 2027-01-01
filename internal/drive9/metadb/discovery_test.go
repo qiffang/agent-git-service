@@ -16,6 +16,7 @@ type creationBackend struct {
 	pb.Drive9GitBackendClient
 	t        *testing.T
 	expected string
+	code     string
 	outcome  pb.OperationOutcome
 	calls    int
 }
@@ -25,7 +26,7 @@ func (b *creationBackend) QueryOperationResult(_ context.Context, r *pb.QueryOpe
 	if r.OpId != b.expected || r.FsId != "ws" || r.TenantId != "t" || r.FsGeneration != 3 {
 		b.t.Fatal(r)
 	}
-	return &pb.QueryOperationResultResponse{Outcome: b.outcome}, nil
+	return &pb.QueryOperationResultResponse{Outcome: b.outcome, ErrorCode: b.code}, nil
 }
 func creationSetup(t *testing.T) (*discovery, *fake, *pb.SessionStart, *creationBackend) {
 	s, f := fixture(t, "")
@@ -44,7 +45,7 @@ func creationSetup(t *testing.T) (*discovery, *fake, *pb.SessionStart, *creation
 }
 
 func TestCreationReservation(t *testing.T) {
-	for _, tc := range []string{"new", "ready", "commit", "abort", "unknown", "peerRepo", "stale", "revoke", "overflow", "invalid", "clone", "same attempt", insertRepo, incrementSequence, retryRepo, finishRepo, insertBusinessRepo} {
+	for _, tc := range []string{"new", "ready", "commit", "abort", "expired", "unknown", "peerRepo", "stale", "revoke", "overflow", "invalid", "clone", "same attempt", insertRepo, incrementSequence, retryRepo, finishRepo, insertBusinessRepo} {
 		t.Run(tc, func(t *testing.T) {
 			d, f, start, b := creationSetup(t)
 			ctx := t.Context()
@@ -52,7 +53,7 @@ func TestCreationReservation(t *testing.T) {
 			row := f.owner
 			calls := 0
 			switch tc {
-			case "ready", "commit", "abort", "unknown", "same attempt", retryRepo, finishRepo, insertBusinessRepo:
+			case "ready", "commit", "abort", "expired", "unknown", "same attempt", retryRepo, finishRepo, insertBusinessRepo:
 				row.repo = reservation{id: 10, op: b.expected, ready: tc == "ready"}
 				if !row.repo.ready {
 					calls = 1
@@ -65,6 +66,9 @@ func TestCreationReservation(t *testing.T) {
 					fallthrough
 				case "abort", retryRepo:
 					b.outcome = pb.OperationOutcome_OPERATION_OUTCOME_ABORTED
+				case "expired":
+					b.code = "ERR_OPERATION_EXPIRED"
+					fallthrough
 				case "unknown":
 					b.outcome = pb.OperationOutcome_OPERATION_OUTCOME_UNKNOWN
 				}
@@ -85,11 +89,11 @@ func TestCreationReservation(t *testing.T) {
 				t.Fatal(b.calls)
 			}
 			switch tc {
-			case "new", "stale", "revoke", "abort":
+			case "new", "stale", "revoke", "abort", "expired":
 				if e != nil || !req.CreateIfMissing || req.Mode != pb.AccessMode_ACCESS_MODE_READ_WRITE || req.OpId != "create:op" || req.DefaultBranch != "refs/heads/main" || row.repo.ready || row.repo.op != req.OpId {
 					t.Fatal(req, e, row)
 				}
-				if tc == "abort" {
+				if tc == "abort" || tc == "expired" {
 					if req.RepoId != "10" || row.repoNext != 11 {
 						t.Fatal(row)
 					}

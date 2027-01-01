@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -153,22 +154,36 @@ func (s *Server) Handle(w pb.AGSGateway_HandleServer) error {
 	}
 	op := &Operation{start: start, admitted: epoch}
 	op.epoch.Store(epoch)
-	check := func(ctx context.Context) error {
+	var mu sync.Mutex
+	var checked time.Time
+	var checkedEpoch uint64
+	check := func(ctx context.Context, fresh bool) error {
+		mu.Lock()
+		defer mu.Unlock()
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		epoch := op.epoch.Load()
+		begin := time.Now()
+		if !fresh && epoch == checkedEpoch && begin.Sub(checked) < 900*time.Millisecond {
+			return nil
+		}
+		checked = time.Time{}
 		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
-		begin := time.Now()
-		if err := s.authority.Check(ctx, start, op.epoch.Load()); err != nil {
+		if err := s.authority.Check(ctx, start, epoch); err != nil {
 			return err
 		}
 		if time.Since(begin) >= time.Second {
 			return context.DeadlineExceeded
 		}
-		return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		checked, checkedEpoch = begin, epoch
+		return nil
 	}
-	if err := check(ctx); err != nil {
+	if err := check(ctx, true); err != nil {
 		return rejectAuthority(err)
 	}
 	if e = sendFrame(ctx, w, &pb.AGSFrame{Payload: &pb.AGSFrame_Started{Started: &pb.SessionStarted{ProtocolVersion: 1, MetaAuthEpoch: epoch}}}); e != nil {

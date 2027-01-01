@@ -14,7 +14,7 @@ func TestSessionMergePrepare(t *testing.T) {
 	ctx := t.Context()
 	sig := object.Signature{Name: "alice", Email: "alice@users.noreply.drive9.local", When: time.Unix(123, 0).UTC()}
 	prepare := func(data string) plumbing.Hash {
-		p, err := s.Prepare(ctx, "main", "data", []FileMutation{{Path: "file", Content: []byte(data)}}, sig.When)
+		p, err := s.store.PrepareCommitFilesAt(ctx, "org/demo", "main", "data", []FileMutation{{Path: "file", Content: []byte(data)}}, sig.When)
 		if err != nil {
 			t.Fatal(err)
 		}

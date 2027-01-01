@@ -60,7 +60,7 @@ func (p smartPolicy) check(ctx context.Context, s *pb.SessionStart, uid int64, e
 	k := scope{sub.TenantID, sub.FSID}
 	return p.store.run(ctx, k, func(ctx context.Context, tx *sql.Tx) error {
 		q := policyRead{tx: tx, k: k}
-		v, e := readState(q.row(ctx, lockGate, shardFor(s.OpId)))
+		v, e := readState(q.row(ctx, gate, shardFor(s.OpId)))
 		if e != nil {
 			return e
 		}

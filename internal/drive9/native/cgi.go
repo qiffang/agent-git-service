@@ -11,7 +11,7 @@ type CGI struct {
 }
 
 func (r CGI) Valid() bool {
-	if r.Length < 0 || r.Discovery != (r.Length == 0) || len(r.Protocol) > 8192 {
+	if r.Length < -1 || r.Length == -1 && !r.Receive || r.Discovery != (r.Length == 0) || len(r.Protocol) > 8192 {
 		return false
 	}
 	for i := 0; i < len(r.Protocol); i++ {
@@ -57,7 +57,10 @@ func (r CGI) Environment() []string {
 		"GIT_CONFIG_KEY_9=core.fsmonitor", "GIT_CONFIG_VALUE_9=false",
 	}
 	if !r.Discovery {
-		env = append(env, "CONTENT_TYPE=application/x-"+service+"-request", "CONTENT_LENGTH="+strconv.FormatInt(r.Length, 10))
+		env = append(env, "CONTENT_TYPE=application/x-"+service+"-request")
+		if r.Length >= 0 {
+			env = append(env, "CONTENT_LENGTH="+strconv.FormatInt(r.Length, 10))
+		}
 	}
 
 	if r.Protocol != "" {

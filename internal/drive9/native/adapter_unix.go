@@ -58,12 +58,6 @@ func privatePair(watch *connectionWatch) (net.Conn, *os.File, error) {
 	return conn, child, nil
 }
 
-// startAdapter takes ownership of device even on failure. The device is
-// mounted by the private namespace owner, never by the gateway process.
-func startAdapter(ctx context.Context, device *os.File, ep *filepipe.Endpoint, l adapter.Launch, command func(context.Context) *exec.Cmd) (*AdapterProcess, error) {
-	return launchAdapter(ctx, device, ep, l, command, (*exec.Cmd).Start, nil)
-}
-
 func launchAdapter(ctx context.Context, device *os.File, ep *filepipe.Endpoint, l adapter.Launch, command func(context.Context) *exec.Cmd, start func(*exec.Cmd) error, watch *connectionWatch) (*AdapterProcess, error) {
 	if device == nil {
 		return nil, syscall.EBADF

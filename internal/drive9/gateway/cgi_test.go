@@ -14,12 +14,19 @@ import (
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 )
 
+func (op *Operation) testEnv(n int64) ([]string, error) {
+	req, err := op.cgiRequest(n)
+	if err != nil {
+		return nil, err
+	}
+	return req.Environment(), nil
+}
 func TestCGIEnvironment(t *testing.T) {
 	st := discovery()
 	st.Limits = &pb.SessionLimits{MaxPushBytes: 100}
 	st.HttpRequest.Headers = map[string]*pb.HeaderValues{"Authorization": {Values: []string{"private"}}, "Cookie": {Values: []string{"private"}}, "Git-Protocol": {Values: []string{"version=2:review-test=x"}}}
 	op := &Operation{start: st}
-	env, e := op.CGIEnvironment(0)
+	env, e := op.testEnv(0)
 	if e != nil || strings.Contains(strings.Join(env, " "), "private") || !slices.Contains(env, "HTTP_GIT_PROTOCOL=version=2:review-test=x") || !slices.Contains(env, "PATH_INFO=/repo.git/info/refs") {
 		t.Fatal(e, env)
 	}
@@ -30,26 +37,26 @@ func TestCGIEnvironment(t *testing.T) {
 	st.HttpRequest.RawQuery = ""
 	for _, v := range [][]string{nil, {"application/x-git-upload-pack-request"}, {"a", "b"}} {
 		st.HttpRequest.Headers["Content-Type"] = &pb.HeaderValues{Values: v}
-		if _, err := op.CGIEnvironment(100); err != ErrProtocol {
+		if _, err := op.testEnv(100); err != ErrProtocol {
 			t.Fatal(err)
 		}
 	}
 	st.HttpRequest.Headers["Content-Type"] = &pb.HeaderValues{Values: []string{"application/x-git-receive-pack-request"}}
-	env, e = op.CGIEnvironment(100)
+	env, e = op.testEnv(100)
 	if e != nil || !slices.Contains(env, "CONTENT_LENGTH=100") || !slices.Contains(env, "CONTENT_TYPE=application/x-git-receive-pack-request") {
 		t.Fatal(e, env)
 	}
-	for _, n := range []int64{-1, 0, 101} {
-		if _, e := op.CGIEnvironment(n); e == nil {
+	for _, n := range []int64{-2, 0, 101} {
+		if _, e := op.testEnv(n); e == nil {
 			t.Fatal(n)
 		}
 	}
 	st.HttpRequest.ContentLength = 99
-	if _, e := op.CGIEnvironment(100); e == nil {
+	if _, e := op.testEnv(100); e == nil {
 		t.Fatal("wrong length")
 	}
 	st.HttpRequest.Headers["Git-Protocol"].Values[0] = "version=2\n"
-	if _, e := op.CGIEnvironment(99); e == nil {
+	if _, e := op.testEnv(99); e == nil {
 		t.Fatal("invalid header")
 	}
 }
@@ -75,7 +82,7 @@ func TestLocalCGIDiscovery(t *testing.T) {
 	}
 	for _, svc := range []string{"git-upload-pack", "git-receive-pack"} {
 		s, w, _, st := setup(t, func(ctx context.Context, op *Operation) error {
-			env, e := op.CGIEnvironment(0)
+			env, e := op.testEnv(0)
 			if e != nil {
 				return e
 			}
@@ -130,7 +137,7 @@ func TestLocalCGIUploadPackV2(t *testing.T) {
 		"Git-Protocol": {Values: []string{"version=2:review-test=x"}},
 	}}
 	op := &Operation{start: st}
-	env, e := op.CGIEnvironment(int64(len(request)))
+	env, e := op.testEnv(int64(len(request)))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -158,18 +165,18 @@ func TestCGIProtocolParameters(t *testing.T) {
 	op := &Operation{start: st}
 	for _, value := range []string{"version=2:review-test=x", "future:version=2", strings.Repeat("a", 8192)} {
 		st.HttpRequest.Headers = map[string]*pb.HeaderValues{"git-protocol": {Values: []string{value}}}
-		env, e := op.CGIEnvironment(0)
+		env, e := op.testEnv(0)
 		if e != nil || !slices.Contains(env, "HTTP_GIT_PROTOCOL="+value) {
 			t.Fatal(e)
 		}
 	}
 	st.HttpRequest.Headers["Git-Protocol"] = &pb.HeaderValues{Values: []string{"version=2"}}
-	if _, e := op.CGIEnvironment(0); e != ErrProtocol {
+	if _, e := op.testEnv(0); e != ErrProtocol {
 		t.Fatal(e)
 	}
 	for _, values := range [][]string{nil, {""}, {"version=2", "version=1"}, {"x\x00"}, {"x\t"}, {"x\r"}, {"x\n"}, {"x\x7f"}, {"é"}, {strings.Repeat("a", 8193)}} {
 		st.HttpRequest.Headers = map[string]*pb.HeaderValues{"Git-Protocol": {Values: values}}
-		if _, e := op.CGIEnvironment(0); e != ErrProtocol {
+		if _, e := op.testEnv(0); e != ErrProtocol {
 			t.Fatal(e)
 		}
 	}
@@ -206,7 +213,7 @@ func TestCGIFailedBodyDoesNotFinish(t *testing.T) {
 func cgiOperation(t *testing.T, st *pb.SessionStart, w stream) *Operation {
 	ctx, cancel := context.WithCancelCause(t.Context())
 	t.Cleanup(func() { cancel(nil) })
-	return &Operation{start: st, mux: &mux{ctx: ctx, cancel: cancel, wire: w, frame: 4096, check: func(ctx context.Context) error { return ctx.Err() }}}
+	return &Operation{start: st, mux: &mux{ctx: ctx, cancel: cancel, wire: w, frame: 4096, check: func(ctx context.Context, _ bool) error { return ctx.Err() }}}
 }
 
 type brokenCGIWire struct{ *wire }
@@ -220,7 +227,7 @@ func (w brokenCGIWire) Send(f *pb.AGSFrame) error {
 
 func TestCGIForwardBoundaries(t *testing.T) {
 	for _, op := range []*Operation{nil, {}, {start: &pb.SessionStart{}}} {
-		if _, e := op.CGIEnvironment(0); e != ErrProtocol {
+		if _, e := op.testEnv(0); e != ErrProtocol {
 			t.Fatal(e)
 		}
 		if e := op.ForwardCGI(strings.NewReader("")); e != ErrProtocol {
@@ -254,7 +261,7 @@ func TestCGIServiceConfig(t *testing.T) {
 		if !receive {
 			st.HttpRequest.RawQuery = "service=git-upload-pack"
 		}
-		env, e := (&Operation{start: st}).CGIEnvironment(0)
+		env, e := (&Operation{start: st}).testEnv(0)
 		if e != nil {
 			t.Fatal(e)
 		}

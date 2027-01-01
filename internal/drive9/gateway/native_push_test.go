@@ -30,33 +30,31 @@ func TestNativePushHTTP(t *testing.T) {
 	old, next, ref := strings.Repeat("1", 40), strings.Repeat("0", 40), "refs/heads/topic"
 	line := old + " " + next + " " + ref
 	body := packet(line+"\x00report-status-v2 delete-refs") + "0000"
-	for _, name := range []string{"stream", "empty EOF", "buffer", "cancel stream", "cancel buffer", "too large", "policy denied", "policy unknown", "denied", "no hook", "unconfirmed", "conflict", "exit", "cleanup", "oversize report", "incomplete"} {
+	for _, name := range []string{"busy", "busy cleanup", "stream", "empty EOF", "chunked", "cancel stream", "cancel chunked", "too large", "policy denied", "policy unknown", "denied", "no hook", "unconfirmed", "conflict", "exit", "cleanup", "oversize report", "incomplete"} {
 		t.Run(name, func(t *testing.T) {
 			localDenial := name == "policy denied" || name == "policy unknown"
-			cancelBody := name == "cancel stream" || name == "cancel buffer"
-			buffered := name == "buffer" || name == "cancel buffer"
+			cancelBody := name == "cancel stream" || name == "cancel chunked"
+			chunked := name == "chunked" || name == "cancel chunked"
 			inputRead := make(chan struct{})
 			group := readGroup{}
-			if name == "cleanup" {
+			if name == "cleanup" || name == "busy cleanup" {
 				group.verify = io.ErrClosedPipe
 			}
 			limits := ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 1}
-			if buffered {
-				limits.BodyBytes = int64(len(body))
-			}
+
 			publish := !cancelBody && name != "too large" && name != "no hook" && name != "unconfirmed" && name != "incomplete"
-			success := name == "policy denied" || name == "empty EOF" || name == "stream" || name == "buffer" || name == "denied" || name == "no hook"
+			success := name == "policy denied" || name == "empty EOF" || name == "stream" || name == "chunked" || name == "denied" || name == "no hook"
 			status := "ok " + ref + "\n"
 			if localDenial || name == "denied" || name == "no hook" || name == "conflict" {
 				status = "ng " + ref + " denied\n"
 			}
 			runner := func(ctx context.Context, q native.CGI, _ *filepipe.Endpoint, l adapter.Launch, lim native.LaunchLimits, in, out *os.File, gate *receive.Gate) error {
-				if name == "too large" || name == "cancel buffer" || !q.Receive || q.Discovery || l.Writable != 1 || lim.FileDescriptors != 128 {
+				if name == "too large" || !q.Receive || q.Discovery || l.Writable != 1 || lim.FileDescriptors != 128 {
 					t.Error("invalid launch")
 					return ErrProtocol
 				}
 				hook := packet("version=1") + "0000" + packet(line) + "0000"
-				if name == "cancel stream" {
+				if cancelBody {
 					// All declared bytes have arrived, but the sender has not verified EOF.
 					got := make([]byte, len(body))
 					if _, err := io.ReadFull(in, got); err != nil || string(got) != body {
@@ -74,7 +72,7 @@ func TestNativePushHTTP(t *testing.T) {
 					return io.ErrUnexpectedEOF
 				}
 				got, e := io.ReadAll(in)
-				if e != nil || string(got) != body || q.Length != int64(len(body)) {
+				if e != nil || string(got) != body || (!chunked && q.Length != int64(len(body))) || (chunked && (q.Length != -1 || strings.Contains(strings.Join(q.Environment(), " "), "CONTENT_LENGTH="))) {
 					t.Error("input", e)
 					return ErrProtocol
 				}
@@ -93,7 +91,7 @@ func TestNativePushHTTP(t *testing.T) {
 				}
 				return e
 			}
-			s, w, _, st := setup(t, func(ctx context.Context, op *Operation) error {
+			s, w, auth, st := setup(t, func(ctx context.Context, op *Operation) error {
 				var p RepositoryPolicy = policy{"repo"}
 				if localDenial {
 					p = denyUpdates{policy{"repo"}}
@@ -103,7 +101,7 @@ func TestNativePushHTTP(t *testing.T) {
 			st.HttpRequest.Path = "/space/repo.git/git-receive-pack"
 			st.HttpRequest.Headers = map[string]*pb.HeaderValues{"Content-Type": {Values: []string{"application/x-git-receive-pack-request"}}}
 			st.HttpRequest.ContentLength = int64(len(body))
-			if buffered || name == "too large" {
+			if chunked || name == "too large" {
 				st.HttpRequest.ContentLength = -1
 			}
 			if name == "incomplete" {
@@ -111,14 +109,40 @@ func TestNativePushHTTP(t *testing.T) {
 			}
 			st.Limits.MaxFrameBytes = 4096
 			st.Limits.MaxPushBytes = 4096
+			if name == "too large" {
+				st.Limits.MaxPushBytes = int64(len(body) - 1)
+			}
 			st.PushIntent = &pb.FrozenPushIntent{ReportStatusV2: true, Refs: []*pb.ExpectedRefIntent{{RefName: ref, OldOid: old, NewOid: next}}}
 			w.body(body, !cancelBody && name != "incomplete" && name != "empty EOF")
 			done := run(s, w)
+			if name == "too large" {
+				if <-done == nil {
+					t.Fatal("exceeded MaxPushBytes")
+				}
+				return
+			}
+			if name == "busy" || name == "busy cleanup" {
+				if w.next(t).GetBindRepo() == nil {
+					t.Fatal("missing bind")
+				}
+				w.in <- &pb.ServerFrame{Payload: &pb.ServerFrame_BindRepoResponse{BindRepoResponse: &pb.BindRepoResponse{ReqSeq: 1, Slot: 1, ErrorCode: "ERR_REPO_WRITE_BUSY"}}}
+				err := <-done
+				if name == "busy cleanup" {
+					if err == nil || len(w.out) != 0 {
+						t.Fatal("cleanup failure", err)
+					}
+					return
+				}
+				if err != nil || w.next(t).GetHttpResponseHead().GetStatusCode() != 409 || !w.next(t).GetHttpResponseChunk().GetEof() || !w.next(t).GetFinish().GetCompleted() {
+					t.Fatal("busy", err)
+				}
+				return
+			}
 			w.bindReply(t, 1)
 			if name == "empty EOF" {
 				w.body("", true)
 			}
-			if name == "cancel stream" {
+			if cancelBody {
 				select {
 				case <-inputRead:
 				case err := <-done:
@@ -153,6 +177,10 @@ func TestNativePushHTTP(t *testing.T) {
 				w.reply(resp)
 			}
 			e := <-done
+			// Admission, bind, publication and response head each require a fresh check.
+			if name == "stream" && auth.checked.Load() != 4 {
+				t.Fatal("unexpected checks", auth.checked.Load())
+			}
 			if cancelBody && (grpcstatus.Code(e) != codes.Aborted || w.ctx.Err() != nil) {
 				t.Fatal("expected abort before deadline", e, w.ctx.Err())
 			}

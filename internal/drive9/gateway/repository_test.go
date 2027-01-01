@@ -147,7 +147,7 @@ func TestPush(t *testing.T) {
 	for _, tc := range []string{"ok", "ref", "report", "shallow", "option", "unknown", "conflict", "exit", "other target", "wrong service"} {
 		t.Run(tc, func(t *testing.T) {
 			s, w, _, start := setup(t, func(ctx context.Context, op *Operation) error {
-				push, e := op.Push(ctx, policy{"repo"})
+				push, e := op.push(ctx, policy{"repo"}, nil)
 				if e != nil {
 					return e
 				}
@@ -164,7 +164,7 @@ func TestPush(t *testing.T) {
 				}
 				hook := packet("version=1\x00atomic push-options") + "0000" + packet(command) + "0000" + packet("a\xff") + "0000"
 				var out bytes.Buffer
-				e = push.Gate.Serve(ctx, strings.NewReader(hook), &out)
+				e = push.trusted.Serve(ctx, strings.NewReader(hook), &out)
 				if tc == "unknown" && !errors.Is(e, receive.ErrUnknown) {
 					t.Errorf("unexpected %v", e)
 				}
@@ -485,7 +485,7 @@ func TestNativeFilesBinding(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			m := &mux{ctx: ctx, frame: tc.frame, check: func(context.Context) error { return nil }}
+			m := &mux{ctx: ctx, frame: tc.frame, check: func(context.Context, bool) error { return nil }}
 			op := &Operation{mux: m}
 			m.bound[pb.RepoSlot_REPO_SLOT_SECONDARY_SRC] = &repository{m: m}
 			if _, _, e := op.NativeFiles(ctx, 1001, 1002, 8192); e != ErrProtocol {

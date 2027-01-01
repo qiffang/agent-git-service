@@ -25,7 +25,7 @@ func TestAdvertisement(t *testing.T) {
 }
 
 func TestPreflight(t *testing.T) {
-	slot := native.Resources{MemoryBytes: 512 << 20, Processes: 64, TmpBytes: 64 << 20, FileDescriptors: 256, BytesPerSecond: 64 << 20}
+	slot := native.Resources{MemoryBytes: 512 << 20, Processes: 64, TmpBytes: 64 << 20, FileDescriptors: 256}
 	c := config{slot: slot, limits: gateway.ReadLimits{UID: 65534, GID: 65534, IDBytes: 65536, TmpBytes: 32 << 20}}
 	check := func(t *testing.T, ctx context.Context, path string) error {
 		parent, err := os.Open(path)

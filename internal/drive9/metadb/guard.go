@@ -47,6 +47,7 @@ const (
 	advance           = "UPDATE perm_gates SET auth_epoch=?,fs_deleted=? WHERE tenant_id=? AND fs_id=? AND shard=?"
 	change            = "SELECT auth_epoch,fs_deleted,fs_generation,requested_delete FROM ags_epoch_changes WHERE tenant_id=? AND fs_id=? AND change_id=?"
 	record            = "INSERT INTO ags_epoch_changes (tenant_id,fs_id,change_id,auth_epoch,fs_deleted,fs_generation,requested_delete,init_generation) VALUES (?,?,?,?,?,?,?,?)"
+	expireSessions    = "DELETE FROM ags_sessions WHERE tenant_id=? AND fs_id=? AND expires_ms<? ORDER BY expires_ms,session_id LIMIT 32"
 	claim             = "INSERT INTO ags_sessions (tenant_id,fs_id,session_id,fs_generation,op_id,expires_ms,user_id,auth_epoch,subject_type,subject_id,grant_digest) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
 	pinned            = "SELECT user_id FROM ags_sessions WHERE tenant_id=? AND fs_id=? AND session_id=? AND fs_generation=? AND op_id=? AND auth_epoch=? AND subject_type=? AND subject_id=? AND expires_ms=? AND grant_digest=?"
 	mapping           = "SELECT user_id FROM ags_subjects WHERE tenant_id=? AND fs_id=? AND subject_type=? AND subject_id=? AND fs_generation=?"
@@ -142,10 +143,18 @@ func audit(q string) error {
 		}
 		names, ok = keys(where)
 	case *ast.DeleteStmt:
-		if q != deleteProtection || !singleTable(n.TableRefs) {
+		if (q != deleteProtection && q != expireSessions) || !singleTable(n.TableRefs) {
 			return errScope
 		}
-		names, ok = keys(n.Where)
+		where := n.Where
+		if q == expireSessions {
+			and, valid := where.(*ast.BinaryOperationExpr)
+			if !valid || and.Op != opcode.LogicAnd {
+				return errScope
+			}
+			where = and.L
+		}
+		names, ok = keys(where)
 	case *ast.UpdateStmt:
 		if !singleTable(n.TableRefs) || n.MultipleTable || n.With != nil || n.Order != nil || n.Limit != nil || len(n.List) != updateOffset(q) {
 			return errScope
@@ -265,7 +274,7 @@ func (c *connection) PrepareContext(ctx context.Context, q string) (driver.Stmt,
 		return nil, errScope
 	}
 	switch q {
-	case lockPullNumber, advancePullNumber, insertPull, pullByNumber, pullByPair, pullList, pullByState, stageMerge, resolveMerge, dueJobs, lockPolicyJob, updatePolicyJob, firstDue, ensureWake, lockChange, putPending, advanceSession, lockProtection, putProtection, replaceProtection, deleteProtection, lockDue, setDue, listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, finishRepo, retryRepo, ownerSpace, lockOwner, insertOwner, insertSubject, incrementSequence, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt, isolation, gate, lockGate, advance, change, record, claim, pinned, mapping:
+	case lockPullNumber, advancePullNumber, insertPull, pullByNumber, pullByPair, pullList, pullByState, stageMerge, resolveMerge, dueJobs, lockPolicyJob, updatePolicyJob, firstDue, ensureWake, lockChange, putPending, advanceSession, lockProtection, putProtection, replaceProtection, deleteProtection, lockDue, setDue, listRepos, scopedRepo, userQuery, repoQuery, collabQuery, orgQuery, membersQuery, teamQuery, grantQuery, branchQuery, rulesQuery, statusQuery, runQuery, lockUser, insertUser, lockBusinessRepo, insertBusinessRepo, lookupRepo, insertRepo, finishRepo, retryRepo, ownerSpace, lockOwner, insertOwner, insertSubject, incrementSequence, seedGate, lockMarker, seedMarker, moveMarker, lockSequence, seedSequence, lockWake, seedWake, tombReceipt, isolation, gate, lockGate, advance, change, record, expireSessions, claim, pinned, mapping:
 	default:
 		return nil, errScope
 	}
@@ -295,7 +304,7 @@ func (s *statement) Query([]driver.Value) (driver.Rows, error) { return nil, err
 
 func (s *statement) valid(ctx context.Context, args []driver.NamedValue, write bool) bool {
 	k, ok := ctx.Value(scopeKey{}).(scope)
-	if !ok || s.tx.conn.active != s.tx || s.tx.k != k || len(args) != s.NumInput() || write != (updateOffset(s.q) > 0 || s.q == insertPull || s.q == ensureWake || s.q == putPending || s.q == putProtection || s.q == deleteProtection || s.q == insertBusinessRepo || s.q == insertUser || s.q == insertRepo || s.q == insertOwner || s.q == insertSubject || s.q == seedMarker || s.q == seedSequence || s.q == seedWake || s.q == seedGate || s.q == record || s.q == claim) {
+	if !ok || s.tx.conn.active != s.tx || s.tx.k != k || len(args) != s.NumInput() || write != (updateOffset(s.q) > 0 || s.q == insertPull || s.q == ensureWake || s.q == putPending || s.q == putProtection || s.q == deleteProtection || s.q == insertBusinessRepo || s.q == insertUser || s.q == insertRepo || s.q == insertOwner || s.q == insertSubject || s.q == seedMarker || s.q == seedSequence || s.q == seedWake || s.q == seedGate || s.q == record || s.q == claim || s.q == expireSessions) {
 		return false
 	}
 	if s.q == isolation {

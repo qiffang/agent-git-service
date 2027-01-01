@@ -65,7 +65,6 @@ func environment() (config, bool) {
 		{"SLOT_TMP_BYTES", 64 << 20, &c.slot.TmpBytes, &c.total.TmpBytes},
 		{"SLOT_PIDS", 64, &c.slot.Processes, &c.total.Processes},
 		{"SLOT_FDS", 256, &c.slot.FileDescriptors, &c.total.FileDescriptors},
-		{"SLOT_BPS", 64 << 20, &c.slot.BytesPerSecond, &c.total.BytesPerSecond},
 	} {
 		n := number(d.name, d.fallback)
 		if n == 0 || n > math.MaxUint64/slots {

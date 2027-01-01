@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"slices"
 
-	"github.com/go-git/go-billy/v5"
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/receive"
 )
@@ -16,15 +15,8 @@ type PushSession struct {
 	operation *Operation
 	trusted   *receive.Gate
 	Body      io.Reader
-	Gate      *receive.Gate
-	Files     billy.Filesystem
-	io.Closer
-}
 
-// Push validates the decompressed prefix before permitting native receive-pack.
-// The returned reader replays that prefix and streams the remaining pack.
-func (op *Operation) Push(ctx context.Context, policy RepositoryPolicy) (*PushSession, error) {
-	return op.push(ctx, policy, nil)
+	io.Closer
 }
 
 func (op *Operation) push(ctx context.Context, policy RepositoryPolicy, delivered <-chan struct{}) (*PushSession, error) {
@@ -70,7 +62,7 @@ func (op *Operation) push(ctx context.Context, policy RepositoryPolicy, delivere
 		r.Close()
 		return nil, e
 	}
-	return &PushSession{operation: op, trusted: gate, Body: body, Gate: gate, Files: r.fs, Closer: r}, nil
+	return &PushSession{operation: op, trusted: gate, Body: body, Closer: r}, nil
 }
 
 func matches(i receive.Intent, f *pb.FrozenPushIntent) bool {

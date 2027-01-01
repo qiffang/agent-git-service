@@ -42,7 +42,7 @@ type mux struct {
 	eof       bool
 	remaining int64
 	limit     int64
-	check     func(context.Context) error
+	check     func(context.Context, bool) error
 }
 
 func validLimits(meta *pb.HttpRequestMeta, limits *pb.SessionLimits) bool {
@@ -58,7 +58,7 @@ func validLimits(meta *pb.HttpRequestMeta, limits *pb.SessionLimits) bool {
 	return meta.ContentLength <= 0
 }
 
-func newMux(parent context.Context, s stream, meta *pb.HttpRequestMeta, limits *pb.SessionLimits, check func(context.Context) error) (*mux, error) {
+func newMux(parent context.Context, s stream, meta *pb.HttpRequestMeta, limits *pb.SessionLimits, check func(context.Context, bool) error) (*mux, error) {
 	if s == nil || check == nil || !validLimits(meta, limits) {
 		return nil, ErrProtocol
 	}
@@ -75,11 +75,12 @@ func newMux(parent context.Context, s stream, meta *pb.HttpRequestMeta, limits *
 	return m, nil
 }
 
-func (m *mux) guard() error {
+func (m *mux) guard() error { return m.authorize(false) }
+func (m *mux) authorize(fresh bool) error {
 	if err := context.Cause(m.ctx); err != nil {
 		return err
 	}
-	if err := m.check(m.ctx); err != nil {
+	if err := m.check(m.ctx, fresh); err != nil {
 		m.cancel(err)
 		return context.Cause(m.ctx)
 	}
@@ -89,7 +90,8 @@ func (m *mux) guard() error {
 func (m *mux) send(f *pb.AGSFrame) error {
 	m.sendMu.Lock()
 	defer m.sendMu.Unlock()
-	if err := m.guard(); err != nil {
+	fresh := f.GetBindRepo() != nil || f.GetFsRequest().GetPublishRefs() != nil || f.GetHttpResponseHead() != nil
+	if err := m.authorize(fresh); err != nil {
 		return err
 	}
 	// Once dispatched, cancellation may race Send even when no reply arrives.

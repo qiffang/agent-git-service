@@ -55,7 +55,7 @@ func newSession(t *testing.T) (*RepoSession, *streamFixture) {
 }
 func TestRepoSession(t *testing.T) {
 	a, fa := newSession(t)
-	b, fb := newSession(t)
+	b, _ := newSession(t)
 	ctx := t.Context()
 	if _, err := a.store.repoPath(ctx, "org/demo"); !errors.Is(err, ErrSession) {
 		t.Fatal("host path")
@@ -63,20 +63,14 @@ func TestRepoSession(t *testing.T) {
 	if _, err := a.store.open(ctx, "org/other"); !errors.Is(err, ErrSession) {
 		t.Fatal("wrong repository")
 	}
-	p, err := a.Prepare(ctx, "main", "one", []FileMutation{{Path: "file", Content: []byte("A")}}, time.Unix(123, 0))
+	p, err := a.store.PrepareCommitFilesAt(ctx, "org/demo", "main", "one", []FileMutation{{Path: "file", Content: []byte("A")}}, time.Unix(123, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = a.HeadSHA(ctx, "main"); !errors.Is(err, plumbing.ErrReferenceNotFound) {
 		t.Fatal("premature publication", err)
 	}
-	if err = b.Publish(ctx, "main", p); !errors.Is(err, ErrSession) || fb.writes != 0 {
-		t.Fatal("cross-session publication")
-	}
-	if err = a.Publish(ctx, "other", p); !errors.Is(err, ErrSession) || fa.writes != 0 {
-		t.Fatal("cross-branch publication")
-	}
-	if err = a.Publish(ctx, "main", p); err != nil {
+	if err = fa.PublishRef(ctx, "refs/heads/main", p.parentHash, p.commitHash); err != nil {
 		t.Fatal(err)
 	}
 	if sha, err := a.HeadSHA(ctx, "main"); err != nil || sha != p.SHA {
@@ -88,9 +82,6 @@ func TestRepoSession(t *testing.T) {
 	fa.deny = true
 	if _, err = a.HeadSHA(ctx, "main"); !errors.Is(err, ErrSession) {
 		t.Fatal("read after revoke")
-	}
-	if err = a.Publish(ctx, "main", p); !errors.Is(err, ErrSession) || fa.writes != 1 {
-		t.Fatal("publish after revoke")
 	}
 	a.Close()
 	a.Close()
@@ -143,15 +134,8 @@ func TestInvalidRepoSession(t *testing.T) {
 			t.Fatal("missing filesystem")
 		}
 	}
-	r, f := newSession(t)
+	r, _ := newSession(t)
 	if _, e := r.HeadSHA(t.Context(), "../x"); e != ErrSession {
-		t.Fatal(e)
-	}
-	if _, e := r.Prepare(t.Context(), "../x", "", nil, time.Time{}); e != ErrSession {
-		t.Fatal(e)
-	}
-	f.deny = true
-	if _, e := r.Prepare(t.Context(), "main", "", nil, time.Time{}); e != ErrSession {
 		t.Fatal(e)
 	}
 }

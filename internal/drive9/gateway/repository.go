@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 
 	"github.com/go-git/go-billy/v5"
-	"github.com/go-git/go-git/v5/plumbing"
+
 	"github.com/ngaut/agent-git-service/internal/drive9/adapter"
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
@@ -260,17 +260,6 @@ func (r *repository) exchangeLocked(ctx context.Context, in *pb.FsRequest, mut b
 		r.failed = ErrProtocol
 	}
 	return res, nil
-}
-
-func (r *repository) PublishRef(ctx context.Context, ref string, old, next plumbing.Hash) error {
-	statuses, e := r.publish(ctx, receive.Intent{Atomic: true, Updates: []receive.Update{{Old: old.String(), New: next.String(), Ref: ref}}}, "go_commit")
-	if e != nil {
-		return e
-	}
-	if !statuses[ref] {
-		return gitstore.ErrRefChanged
-	}
-	return nil
 }
 
 func (r *repository) publish(ctx context.Context, i receive.Intent, source string) (map[string]bool, error) {

@@ -133,8 +133,8 @@ func TestCapacityErrorAfterAdmission(t *testing.T) {
 }
 
 func testNativePool() *Pool {
-	total := Resources{MemoryBytes: 8 << 30, Processes: 256, FileDescriptors: 1024, TmpBytes: 8 << 20, BytesPerSecond: 8 << 20}
-	slot := Resources{MemoryBytes: 1 << 30, Processes: 32, FileDescriptors: 128, TmpBytes: 1 << 20, BytesPerSecond: 1 << 20}
+	total := Resources{MemoryBytes: 8 << 30, Processes: 256, FileDescriptors: 1024, TmpBytes: 8 << 20}
+	slot := Resources{MemoryBytes: 1 << 30, Processes: 32, FileDescriptors: 128, TmpBytes: 1 << 20}
 	p, err := NewPool(total, slot)
 	if err != nil {
 		panic(err)
@@ -143,20 +143,20 @@ func testNativePool() *Pool {
 }
 
 func TestPoolBudget(t *testing.T) {
-	total := Resources{19, 19, 19, 19, 19}
-	for _, slot := range []Resources{{5, 1, 1, 1, 1}, {1, 5, 1, 1, 1}, {1, 1, 5, 1, 1}, {1, 1, 1, 5, 1}, {1, 1, 1, 1, 5}} {
+	total := Resources{19, 19, 19, 19}
+	for _, slot := range []Resources{{5, 1, 1, 1}, {1, 5, 1, 1}, {1, 1, 5, 1}, {1, 1, 1, 5}} {
 		p, err := NewPool(total, slot)
 		if err != nil || p.capacity != 3 {
 			t.Fatalf("reservation %+v: %v, pool %+v", slot, err, p)
 		}
 	}
-	for _, slot := range []Resources{{0, 1, 1, 1, 1}, {1, 0, 1, 1, 1}, {1, 1, 0, 1, 1}, {1, 1, 1, 0, 1}, {1, 1, 1, 1, 0}, {1, 1, 1, 1, 20}} {
+	for _, slot := range []Resources{{0, 1, 1, 1}, {1, 0, 1, 1}, {1, 1, 0, 1}, {1, 1, 1, 0}, {1, 1, 1, 20}} {
 		if p, err := NewPool(total, slot); err != ErrUnavailable || p != nil {
 			t.Fatalf("accepted %+v", slot)
 		}
 	}
 	max := ^uint64(0)
-	p, err := NewPool(Resources{max, max, max, max, max}, Resources{1, 1, 1, 1, 1})
+	p, err := NewPool(Resources{max, max, max, max}, Resources{1, 1, 1, 1})
 	if err != nil || p.capacity != 8 {
 		t.Fatal("pod ceiling", err)
 	}
@@ -167,7 +167,7 @@ func TestPoolBudget(t *testing.T) {
 }
 
 func TestResidualKeepsBudget(t *testing.T) {
-	slot := Resources{10, 2, 16, 2, 10}
+	slot := Resources{10, 2, 16, 2}
 	p, err := NewPool(slot, slot)
 	if err != nil {
 		t.Fatal(err)

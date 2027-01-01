@@ -76,11 +76,7 @@ func (f *fake) ownerQuery(q string, a []driver.NamedValue) (driver.Rows, error) 
 		if q == lockGate {
 			f.locks++
 		}
-		epoch := d.epoch
-		if q == lockGate && d.pr.pending == "op" && f.fail == "late epoch" {
-			epoch++
-		}
-		return &row{data: []driver.Value{epoch, f.fail == "deleted merge", int64(3)}}, nil
+		return &row{data: []driver.Value{d.epoch, f.fail == "deleted merge", int64(3)}}, nil
 	case ownerSpace, lockOwner:
 		if a[2].Value != "gs1" {
 			f.t.Fatal("space")
@@ -142,6 +138,9 @@ func (f *fake) ownerExec(q string, a []driver.NamedValue) (driver.Result, error)
 		d.pr = pull{Number: a[3].Value.(int64), State: "open", Title: a[7].Value.(string), Head: pullRef{a[9].Value.(string), a[11].Value.(string)}, Base: pullRef{a[10].Value.(string), a[12].Value.(string)}}
 		return driver.RowsAffected(1), nil
 	case stageMerge:
+		if f.fail == "late epoch" {
+			d.epoch++
+		}
 		d.pr.pending, d.pr.merge, d.pr.head, d.pr.base = a[0].Value.(string), a[1].Value.(string), a[2].Value.(string), a[3].Value.(string)
 		return driver.RowsAffected(1), nil
 	case resolveMerge:
@@ -351,7 +350,7 @@ func TestOwnerEnrollment(t *testing.T) {
 	}
 }
 func TestOwnerEnrollmentRefusals(t *testing.T) {
-	for _, name := range []string{"deny", "outage", "revoke", "missing", "overflow", "clone", "mismatch", "disabled", "replay", "no policy", incrementSequence, insertOwner, insertUser, claim, insertSubject} {
+	for _, name := range []string{"deny", "outage", "revoke", "missing", "overflow", "clone", "mismatch", "disabled", "replay", "no policy", incrementSequence, insertOwner, insertUser, expireSessions, claim, insertSubject} {
 		t.Run(name, func(t *testing.T) {
 			s, f := fixture(t, name)
 			d := &ownerRows{epoch: 7, next: 9}
@@ -453,7 +452,7 @@ func TestKeyAdmission(t *testing.T) {
 		{"scoped_api_key", "drive9_apikey:k", "key-535628c7a28149dc"},
 		{"credential_lineage", "iam:actor", "key-d46007b038937f43"},
 	} {
-		for _, fail := range []string{"", incrementSequence, insertUser, claim, insertSubject} {
+		for _, fail := range []string{"", incrementSequence, insertUser, expireSessions, claim, insertSubject} {
 			t.Run(tc.kind+"/"+fail, func(t *testing.T) {
 				store, f := fixture(t, "")
 				f.owner = &ownerRows{epoch: 7, next: 9, owner: 8, enabled: true, repo: reservation{id: 10, op: "create:old", ready: true}, subjectType: tc.kind, subjectID: tc.id}

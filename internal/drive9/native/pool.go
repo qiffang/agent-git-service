@@ -18,7 +18,7 @@ var (
 // Resources describes a pod budget or a worst-case reservation for one
 // operation. Memory includes tmpfs charges and parent-side buffers.
 type Resources struct {
-	MemoryBytes, Processes, FileDescriptors, TmpBytes, BytesPerSecond uint64
+	MemoryBytes, Processes, FileDescriptors, TmpBytes uint64
 }
 
 // LaunchLimits are supplied by the supervisor, never by Git clients.
@@ -40,7 +40,7 @@ type Pool struct {
 // NewPool reserves a uniform share per slot. A slot remains charged until
 // verified cleanup, including while its group is quarantined.
 func NewPool(total, perSlot Resources) (*Pool, error) {
-	if perSlot.MemoryBytes == 0 || perSlot.Processes == 0 || perSlot.FileDescriptors == 0 || perSlot.TmpBytes == 0 || perSlot.BytesPerSecond == 0 {
+	if perSlot.MemoryBytes == 0 || perSlot.Processes == 0 || perSlot.FileDescriptors == 0 || perSlot.TmpBytes == 0 {
 		return nil, ErrUnavailable
 	}
 	slots := min(uint64(8),
@@ -48,7 +48,6 @@ func NewPool(total, perSlot Resources) (*Pool, error) {
 		total.Processes/perSlot.Processes,
 		total.FileDescriptors/perSlot.FileDescriptors,
 		total.TmpBytes/perSlot.TmpBytes,
-		total.BytesPerSecond/perSlot.BytesPerSecond,
 	)
 	if slots == 0 {
 		return nil, ErrUnavailable

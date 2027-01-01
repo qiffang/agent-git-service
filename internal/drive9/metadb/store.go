@@ -335,6 +335,9 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 			}
 			return nil
 		}
+		if _, e = tx.ExecContext(ctx, expireSessions, k.tenant, k.fs, time.Now().UnixMilli()); e != nil {
+			return e
+		}
 		e = exactlyOne(tx.ExecContext(ctx, claim, k.tenant, k.fs, id, v.generation, start.OpId, start.Limits.DeadlineUnixMs, user, v.epoch, sub.Type, sub.ID, digest[:]))
 		var dbErr *mysql.MySQLError
 		if errors.As(e, &dbErr) && dbErr.Number == 1062 {

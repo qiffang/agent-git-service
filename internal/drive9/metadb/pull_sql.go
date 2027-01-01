@@ -80,9 +80,6 @@ func (q policyRead) pulls(ctx context.Context, page pullPage) ([]pull, error) {
 		if e != nil {
 			return nil, e
 		}
-		if p.pending != "" {
-			return nil, errState
-		}
 		list = append(list, p)
 	}
 	return list, rows.Err()

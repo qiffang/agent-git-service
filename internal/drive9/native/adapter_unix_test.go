@@ -17,6 +17,9 @@ import (
 	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
 )
 
+func testAdapter(ctx context.Context, device *os.File, ep *filepipe.Endpoint, l adapter.Launch, command func(context.Context) *exec.Cmd) (*AdapterProcess, error) {
+	return launchAdapter(ctx, device, ep, l, command, (*exec.Cmd).Start, nil)
+}
 func TestAdapterChild(t *testing.T) {
 	if len(os.Args) < 3 || os.Args[len(os.Args)-2] != "--adapter-test" {
 		return
@@ -112,7 +115,7 @@ func TestAdapterProcess(t *testing.T) {
 			if mode == "cancel" {
 				cancel()
 			}
-			p, err := startAdapter(ctx, dev, ep, launch, func(run context.Context) *exec.Cmd {
+			p, err := testAdapter(ctx, dev, ep, launch, func(run context.Context) *exec.Cmd {
 				if mode == "exec" {
 					return exec.CommandContext(run, "/nonexistent/ags-fuse")
 				}
@@ -196,7 +199,7 @@ func TestAdapterLostBeforeCallDrains(t *testing.T) {
 	}
 	defer signal.Close()
 	launch := adapter.Launch{Ticket: ticket, Frame: 4096, IDBytes: 100, UID: 1000, GID: 1000}
-	p, err := startAdapter(ctx, device, ep, launch, func(run context.Context) *exec.Cmd {
+	p, err := testAdapter(ctx, device, ep, launch, func(run context.Context) *exec.Cmd {
 		return exec.CommandContext(run, exe, "-test.run=^TestAdapterChild$", "--", "--adapter-test", "blocked")
 	})
 	if err != nil {

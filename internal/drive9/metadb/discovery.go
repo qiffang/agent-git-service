@@ -74,10 +74,14 @@ func (d *discovery) ResolveRepository(ctx context.Context, start *pb.SessionStar
 	}
 	if !d.current.ready && !d.creating {
 		outcome, e := d.server.RecoverCreation(ctx, d, d.backend)
-		if e != nil {
-			return nil, e
+		// An expired receipt is inconclusive. Rebind create-if-missing under
+		// a fresh operation with the original repo ID and default branch.
+		if errors.Is(e, gateway.ErrOperationExpired) {
+			e = d.transitionBranch(ctx, false, d.current.branch)
+		} else if e == nil {
+			e = d.transition(ctx, outcome == pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED)
 		}
-		if e = d.transition(ctx, outcome == pb.OperationOutcome_OPERATION_OUTCOME_COMMITTED); e != nil {
+		if e != nil {
 			return nil, e
 		}
 	}
@@ -181,6 +185,10 @@ func (d *discovery) reserve(ctx context.Context) error {
 // Only the exact pending attempt can change state. A stale recovery
 // loses the compare-and-swap and must not send another creation bind.
 func (d *discovery) transition(ctx context.Context, committed bool) error {
+	return d.transitionBranch(ctx, committed, d.initialBranch())
+}
+
+func (d *discovery) transitionBranch(ctx context.Context, committed bool, branch string) error {
 	q := finishRepo
 	values := []any{true}
 	r := d.current
@@ -189,7 +197,7 @@ func (d *discovery) transition(ctx context.Context, committed bool) error {
 		if e != nil || op == r.op {
 			return receive.ErrUnknown
 		}
-		q, values = retryRepo, []any{op, d.initialBranch()}
+		q, values = retryRepo, []any{op, branch}
 	}
 	e := d.gated(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		args := append(values, d.k.tenant, d.k.fs, d.route.Space, d.route.Repo, d.start.Scope.FsGeneration, r.id, r.op, false)
@@ -204,7 +212,7 @@ func (d *discovery) transition(ctx context.Context, committed bool) error {
 		d.current.ready = committed
 		if !committed {
 			d.current.op = values[0].(string)
-			d.current.branch = d.initialBranch()
+			d.current.branch = branch
 		}
 	}
 	return e

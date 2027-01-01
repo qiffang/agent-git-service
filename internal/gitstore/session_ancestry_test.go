@@ -14,14 +14,14 @@ import (
 func TestSessionFastForward(t *testing.T) {
 	s, f := newSession(t)
 	ctx := t.Context()
-	p, err := s.Prepare(ctx, "main", "one", []FileMutation{{Path: "f", Content: []byte("x")}}, time.Unix(1, 0))
+	p, err := s.store.PrepareCommitFilesAt(ctx, "org/demo", "main", "one", []FileMutation{{Path: "f", Content: []byte("x")}}, time.Unix(1, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.Publish(ctx, "main", p); err != nil {
+	if err = f.PublishRef(ctx, "refs/heads/main", p.parentHash, p.commitHash); err != nil {
 		t.Fatal(err)
 	}
-	q, err := s.Prepare(ctx, "main", "two", []FileMutation{{Path: "f", Content: []byte("y")}}, time.Unix(2, 0))
+	q, err := s.store.PrepareCommitFilesAt(ctx, "org/demo", "main", "two", []FileMutation{{Path: "f", Content: []byte("y")}}, time.Unix(2, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
