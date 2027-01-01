@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
@@ -15,6 +16,7 @@ type mergeNode struct {
 	hash    plumbing.Hash
 	parents []plumbing.Hash
 	when    int64
+	depth   int
 	order   int
 	mask    int
 	queued  bool
@@ -24,6 +26,11 @@ type mergeQueue []*mergeNode
 
 func (q mergeQueue) Len() int { return len(q) }
 func (q mergeQueue) Less(i, j int) bool {
+	// Finish each distance from the tips before following older generations.
+	// A child with a slow clock must not starve behind its entire history.
+	if q[i].depth != q[j].depth {
+		return q[i].depth < q[j].depth
+	}
 	if q[i].when == q[j].when {
 		return q[i].order < q[j].order
 	}
@@ -52,7 +59,7 @@ func sessionMergeBase(ctx context.Context, base, head plumbing.Hash, load func(p
 	var queue mergeQueue
 	// Number of queued commits reachable from just one tip.
 	singles := 0
-	mark := func(h plumbing.Hash, mask int) error {
+	mark := func(h plumbing.Hash, mask, depth int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -65,7 +72,7 @@ func sessionMergeBase(ctx context.Context, base, head plumbing.Hash, load func(p
 			if err != nil {
 				return err
 			}
-			n = &mergeNode{hash: h, parents: c.ParentHashes, when: c.Committer.When.Unix(), order: len(nodes)}
+			n = &mergeNode{hash: h, parents: c.ParentHashes, when: c.Committer.When.Unix(), depth: depth, order: len(nodes)}
 			nodes[h] = n
 		}
 		if n.mask|mask == n.mask {
@@ -89,11 +96,18 @@ func sessionMergeBase(ctx context.Context, base, head plumbing.Hash, load func(p
 		}
 		return nil
 	}
-	if err := mark(base, left); err != nil {
+	if err := mark(base, left, 0); err != nil {
 		return plumbing.ZeroHash, err
 	}
-	if err := mark(head, right); err != nil {
+	if err := mark(head, right, 0); err != nil {
 		return plumbing.ZeroHash, err
+	}
+	// A direct parent is the unique merge base regardless of commit dates.
+	if slices.Contains(nodes[head].parents, base) {
+		return base, nil
+	}
+	if slices.Contains(nodes[base].parents, head) {
+		return head, nil
 	}
 	// Only walk beyond a common frontier to disambiguate competing bases.
 	for queue.Len() > 0 && (singles > 0 || len(candidates) > 1) {
@@ -106,7 +120,7 @@ func sessionMergeBase(ctx context.Context, base, head plumbing.Hash, load func(p
 			mask = stale
 		}
 		for _, p := range n.parents {
-			if err := mark(p, mask); err != nil {
+			if err := mark(p, mask, n.depth+1); err != nil {
 				return plumbing.ZeroHash, err
 			}
 		}

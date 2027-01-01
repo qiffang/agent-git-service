@@ -69,3 +69,32 @@ func TestSessionMergeBaseBudget(t *testing.T) {
 		t.Fatal(err, calls)
 	}
 }
+
+func TestSessionMergeBaseClockRollback(t *testing.T) {
+	hash := func(n uint32) (h plumbing.Hash) { binary.BigEndian.PutUint32(h[:], n); return }
+	for _, tc := range []struct {
+		base, head uint32
+		maxReads   int
+	}{
+		{5000, 5001, 2}, {5001, 5000, 2}, {5000, 5002, 6}, {5003, 5002, 8},
+	} {
+		reads := 0
+		got, err := sessionMergeBase(t.Context(), hash(tc.base), hash(tc.head), func(h plumbing.Hash) (*object.Commit, error) {
+			reads++
+			n := binary.BigEndian.Uint32(h[:])
+			parent := n - 1
+			if n == 5003 {
+				parent = 5000
+			}
+			c := &object.Commit{ParentHashes: []plumbing.Hash{hash(parent)}}
+			c.Committer.When = time.Unix(int64(n), 0)
+			if n == 5001 || n == 5002 {
+				c.Committer.When = time.Unix(0, 0)
+			}
+			return c, nil
+		})
+		if err != nil || got != hash(5000) || reads > tc.maxReads {
+			t.Errorf("%+v: ancestor %v, err %v, reads %d", tc, got, err, reads)
+		}
+	}
+}
