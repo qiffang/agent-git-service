@@ -1316,8 +1316,8 @@ func TestTiDBPulls(t *testing.T) {
 		return q.stage(c, p, 2)
 	})
 	run(func(c context.Context, q policyRead) error {
-		if _, e := q.pulls(c, pullPage{"open", 2, 1}); !errors.Is(e, errState) {
-			t.Fatal("pending exposed", e)
+		if list, e := q.pulls(c, pullPage{"open", 2, 1}); e != nil || len(list) != 1 || list[0].Number != p.Number || list[0].State != "open" || list[0].Merged {
+			t.Fatal("expected one open pull during pending merge", e)
 		}
 		_, e := q.resolve(c, p, false, 3)
 		return e

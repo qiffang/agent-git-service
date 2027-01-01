@@ -18,7 +18,7 @@ RUN apk add --no-cache git git-daemon
 # Only the immutable Git executable and its shared libraries enter the jail.
 RUN set -eu; \
     mkdir -p /runtime/usr/bin /runtime/tmp /runtime/dev /runtime/repo.git /runtime/run/ags; \
-    touch /runtime/dev/null; \
+    touch /runtime/dev/null /runtime/dev/urandom; \
     cp /usr/bin/git /runtime/usr/bin/git; \
     gitdir="$(git --exec-path)"; \
     mkdir -p "/runtime$gitdir"; \
@@ -40,5 +40,5 @@ COPY --from=build /out/proc-receive /usr/local/lib/ags-root/usr/libexec/ags-hook
 COPY --from=build /out/ags-init /usr/local/bin/ags-init
 COPY --from=build /out/ags-fuse /usr/local/bin/ags-fuse
 COPY --from=build /out/native.test /usr/local/bin/native.test
-RUN /usr/local/bin/native.test -test.run '^(TestNullMountIdentity|TestStageMounts|TestRejectMountBeforePropagation|TestRuntimeRejectsRootIdentity|TestConnectionControl|TestRejectOrdinaryDirectory)$'
+RUN /usr/local/bin/native.test -test.run '^(TestDeviceMountIdentity|TestStageMounts|TestRejectMountBeforePropagation|TestRuntimeRejectsRootIdentity|TestConnectionControl|TestRejectOrdinaryDirectory)$'
 ENTRYPOINT ["/usr/local/bin/native.test", "-test.v", "-test.run", "^Test(PrivateKernelMount|PrivateHTTP|ProcessLeaf)$", "-test.timeout=360s"]

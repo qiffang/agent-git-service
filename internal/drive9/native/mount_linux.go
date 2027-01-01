@@ -28,8 +28,8 @@ func (s mountSpec) prepare(device *os.File) error {
 		return unix.ENODEV
 	}
 	return s.stage(ns.Ino, int(device.Fd()), func(src, target, typ string, flags uintptr, data string) error {
-		if target == gitRoot+"/dev/null" {
-			if err := checkNullMount(flags); err != nil {
+		if target == gitRoot+"/dev/null" || target == gitRoot+"/dev/urandom" {
+			if err := checkDeviceMount(src, target, flags); err != nil {
 				return err
 			}
 			return unix.Mount(src, target, typ, flags, data)
@@ -65,12 +65,13 @@ func (s mountSpec) stage(current uint64, fd int, mount func(string, string, stri
 	if err := mount("", gitRoot, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY|safe, ""); err != nil {
 		return err
 	}
-	const null = gitRoot + "/dev/null"
-	if err := mount("/dev/null", null, "", unix.MS_BIND, ""); err != nil {
-		return err
-	}
-	if err := mount("", null, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_NOSUID|unix.MS_NOEXEC, ""); err != nil {
-		return err
+	for _, dev := range []string{"/dev/null", "/dev/urandom"} {
+		if err := mount(dev, gitRoot+dev, "", unix.MS_BIND, ""); err != nil {
+			return err
+		}
+		if err := mount("", gitRoot+dev, "", unix.MS_BIND|unix.MS_REMOUNT|unix.MS_NOSUID|unix.MS_NOEXEC, ""); err != nil {
+			return err
+		}
 	}
 	tmp := fmt.Sprintf("mode=0700,uid=%d,gid=%d,size=%d", s.UID, s.GID, s.TmpBytes)
 	if err := mount("tmpfs", gitRoot+"/tmp", "tmpfs", safe|unix.MS_NOEXEC, tmp); err != nil {
@@ -90,49 +91,55 @@ func (s mountSpec) stage(current uint64, fd int, mount func(string, string, stri
 	return mount("ags", gitRoot+"/repo.git", "fuse", flags, opts)
 }
 
-// Git opens /dev/null read-write even with all three standard streams set.
-// Only this inode may be a device in the immutable runtime.
-func checkNullMount(flags uintptr) error {
+// Git needs null for redirection and urandom for temporary object names.
+func checkDeviceMount(source, target string, flags uintptr) error {
+	minor := uint32(3)
+	if target == gitRoot+"/dev/urandom" {
+		minor = 9
+	}
 	const dir = gitRoot + "/dev"
 	var parent, dst, src unix.Stat_t
 	if err := unix.Lstat(dir, &parent); err != nil {
 		return err
 	}
-	if !safeNullTarget(parent, unix.S_IFDIR) {
+	if !safeDeviceTarget(parent, unix.S_IFDIR) {
 		return unix.EPERM
 	}
-	if err := unix.Lstat(dir+"/null", &dst); err != nil {
+	if err := unix.Lstat(target, &dst); err != nil {
 		return err
 	}
 	if flags&unix.MS_REMOUNT != 0 {
-		return requireNull(dst)
+		return requireDevice(dst, minor)
 	}
-	if !safeNullTarget(dst, unix.S_IFREG) {
+	if !safeDeviceTarget(dst, unix.S_IFREG) {
 		return unix.EPERM
 	}
-	if err := unix.Lstat("/dev/null", &src); err != nil {
+	if gitRoot+source != target {
+		return unix.EPERM
+	}
+	if err := unix.Lstat(source, &src); err != nil {
 		return err
 	}
-	if err := requireNull(src); err != nil {
+	if err := requireDevice(src, minor); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
-	if len(entries) != 1 || entries[0].Name() != "null" {
+	if len(entries) != 2 || entries[0].Name() != "null" || entries[1].Name() != "urandom" {
 		return unix.EPERM
 	}
 	return nil
 }
 
-func requireNull(st unix.Stat_t) error {
-	if st.Mode&unix.S_IFMT != unix.S_IFCHR || unix.Major(st.Rdev) != 1 || unix.Minor(st.Rdev) != 3 {
+func requireDevice(st unix.Stat_t, minor uint32) error {
+	if st.Mode&unix.S_IFMT != unix.S_IFCHR || unix.Major(st.Rdev) != 1 || unix.Minor(st.Rdev) != minor {
 		return unix.EPERM
 	}
 	return nil
 }
 
-func safeNullTarget(st unix.Stat_t, kind uint32) bool {
+func safeDeviceTarget(st unix.Stat_t, kind uint32) bool {
 	return st.Mode&unix.S_IFMT == kind && st.Uid == 0 && st.Mode&0022 == 0
 }

@@ -24,6 +24,8 @@ func TestStageMounts(t *testing.T) {
 			{"", gitRoot, "", unix.MS_BIND | unix.MS_REMOUNT | unix.MS_NODEV | unix.MS_NOSUID | unix.MS_RDONLY, ""},
 			{"/dev/null", gitRoot + "/dev/null", "", unix.MS_BIND, ""},
 			{"", gitRoot + "/dev/null", "", unix.MS_BIND | unix.MS_REMOUNT | unix.MS_NOSUID | unix.MS_NOEXEC, ""},
+			{"/dev/urandom", gitRoot + "/dev/urandom", "", unix.MS_BIND, ""},
+			{"", gitRoot + "/dev/urandom", "", unix.MS_BIND | unix.MS_REMOUNT | unix.MS_NOSUID | unix.MS_NOEXEC, ""},
 			{"tmpfs", gitRoot + "/tmp", "tmpfs", restricted, "mode=0700,uid=123,gid=456,size=4096"},
 			{"ags", gitRoot + "/repo.git", "fuse", flags, "fd=3,rootmode=40000,user_id=123,group_id=456"},
 		}
@@ -86,25 +88,29 @@ func TestRuntimeRejectsRootIdentity(t *testing.T) {
 	}
 }
 
-func TestNullMountIdentity(t *testing.T) {
+func TestDeviceMountIdentity(t *testing.T) {
 	null := unix.Stat_t{Mode: unix.S_IFCHR | 0666, Rdev: unix.Mkdev(1, 3)}
-	if err := requireNull(null); err != nil {
+	if err := requireDevice(null, 3); err != nil {
 		t.Fatal(err)
+	}
+	random := unix.Stat_t{Mode: unix.S_IFCHR | 0666, Rdev: unix.Mkdev(1, 9)}
+	if requireDevice(random, 9) != nil || requireDevice(null, 9) == nil || requireDevice(random, 3) == nil {
+		t.Fatal("device mismatch")
 	}
 	for _, st := range []unix.Stat_t{
 		{Mode: unix.S_IFLNK, Rdev: null.Rdev}, {Mode: unix.S_IFREG, Rdev: null.Rdev},
 		{Mode: unix.S_IFCHR, Rdev: unix.Mkdev(2, 3)}, {Mode: unix.S_IFCHR, Rdev: unix.Mkdev(1, 5)},
 	} {
-		if requireNull(st) == nil {
+		if requireDevice(st, 3) == nil {
 			t.Fatal(st)
 		}
 	}
 	for _, kind := range []uint32{unix.S_IFDIR, unix.S_IFREG} {
-		if !safeNullTarget(unix.Stat_t{Mode: kind | 0755}, kind) {
+		if !safeDeviceTarget(unix.Stat_t{Mode: kind | 0755}, kind) {
 			t.Fatal(kind)
 		}
 		for _, st := range []unix.Stat_t{null, {Mode: unix.S_IFLNK}, {Mode: kind | 0020}, {Mode: kind | 0002}, {Mode: kind, Uid: 1}} {
-			if safeNullTarget(st, kind) {
+			if safeDeviceTarget(st, kind) {
 				t.Fatal(st)
 			}
 		}

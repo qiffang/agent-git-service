@@ -55,7 +55,7 @@ func environment() (config, bool) {
 	if slots == 0 || slots > 8 || uid > math.MaxUint32 || gid > math.MaxUint32 {
 		return config{}, false
 	}
-	c.limits = gateway.ReadLimits{UID: uint32(uid), GID: uint32(gid), IDBytes: 65536, TmpBytes: number("LIMIT_TMP_BYTES", 32<<20), BodyBytes: int64(number("LIMIT_BODY_BYTES", 64<<20))}
+	c.limits = gateway.ReadLimits{UID: uint32(uid), GID: uint32(gid), IDBytes: 4 << 20, TmpBytes: number("LIMIT_TMP_BYTES", 32<<20), BodyBytes: int64(number("LIMIT_BODY_BYTES", 64<<20))}
 	for _, d := range []struct {
 		name       string
 		fallback   uint64

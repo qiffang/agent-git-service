@@ -33,7 +33,7 @@ func TestEnvironment(t *testing.T) {
 		}
 	}
 	c, ok := environment()
-	if !ok || c.poll != time.Second || c.limits.UID != 65534 || c.limits.GID != 65534 || c.limits.IDBytes != 65536 || c.limits.TmpBytes != 32<<20 || c.limits.BodyBytes != 64<<20 || c.total != (native.Resources{MemoryBytes: 2 << 30, TmpBytes: 256 << 20, Processes: 256, FileDescriptors: 1024}) {
+	if !ok || c.poll != time.Second || c.limits.UID != 65534 || c.limits.GID != 65534 || c.limits.IDBytes != 4<<20 || c.limits.TmpBytes != 32<<20 || c.limits.BodyBytes != 64<<20 || c.total != (native.Resources{MemoryBytes: 2 << 30, TmpBytes: 256 << 20, Processes: 256, FileDescriptors: 1024}) {
 		t.Fatal("bad defaults")
 	}
 	for k, v := range map[string]string{"OUTBOX_POLL_MS": "49", "MAX_SLOTS": "9", "EXEC_UID": "4294967297", "EXEC_GID": "4294967295", "LIMIT_TMP_BYTES": "67108864", "LIMIT_BODY_BYTES": "9223372036854775808", "SLOT_MEMORY_BYTES": "1", "SLOT_TMP_BYTES": "-1", "SLOT_PIDS": "0", "SLOT_FDS": "9"} {

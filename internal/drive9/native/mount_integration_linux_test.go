@@ -21,6 +21,7 @@ import (
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
 	"github.com/ngaut/agent-git-service/internal/drive9/receive"
+	"github.com/ngaut/agent-git-service/internal/drive9/repofs"
 	"golang.org/x/sys/unix"
 )
 
@@ -189,10 +190,11 @@ func assertMounts(t *testing.T, inside bool, rw uint8) {
 	defer f.Close()
 	scan := bufio.NewScanner(f)
 	want := map[string][]string{
-		gitRoot + "/dev/null": {"nosuid", "noexec"},
-		gitRoot:               {"ro", "nosuid", "nodev"},
-		gitRoot + "/tmp":      {"rw", "nosuid", "nodev", "noexec"},
-		gitRoot + "/repo.git": {[]string{"ro", "rw"}[rw], "nosuid", "nodev", "noexec"},
+		gitRoot + "/dev/urandom": {"nosuid", "noexec"},
+		gitRoot + "/dev/null":    {"nosuid", "noexec"},
+		gitRoot:                  {"ro", "nosuid", "nodev"},
+		gitRoot + "/tmp":         {"rw", "nosuid", "nodev", "noexec"},
+		gitRoot + "/repo.git":    {[]string{"ro", "rw"}[rw], "nosuid", "nodev", "noexec"},
 	}
 	if rw == 1 {
 		want[gitRoot+"/run/ags"] = []string{"rw", "nosuid", "nodev", "noexec"}
@@ -260,12 +262,15 @@ func TestMountInitFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries, err := os.ReadDir("/dev")
-	if err != nil || len(entries) != 1 || entries[0].Name() != "null" {
+	if err != nil || len(entries) != 2 || entries[0].Name() != "null" || entries[1].Name() != "urandom" {
 		t.Fatal("unexpected devices", entries, err)
 	}
 	var st unix.Stat_t
-	if unix.Lstat("/dev/null", &st) != nil || requireNull(st) != nil {
+	if unix.Lstat("/dev/null", &st) != nil || requireDevice(st, 3) != nil {
 		t.Fatal("invalid null")
+	}
+	if unix.Lstat("/dev/urandom", &st) != nil || requireDevice(st, 9) != nil {
+		t.Fatal("invalid urandom")
 	}
 	for _, p := range []string{"/proc", "/dev/fuse", gitRoot} {
 		if _, err := os.Lstat(p); !errors.Is(err, unix.ENOENT) {
@@ -309,11 +314,13 @@ func TestPrivateHTTP(t *testing.T) {
 func testPrivateHTTP(t *testing.T, path string) {
 	const lsRefs = "0014command=ls-refs\n00010000"
 	u, del := deleteRequest()
+	push, pack := packRequest(t)
 	for _, tc := range []struct {
 		name               string
 		req                CGI
 		body, kind, packet string
 	}{
+		{"push-pack", CGI{Receive: true, Length: int64(len(pack))}, pack, "git-receive-pack-result", "ok " + push.Ref + "\n"},
 		{"allow-delete", CGI{Receive: true, Length: int64(len(del))}, del, "git-receive-pack-result", "ok " + u.Ref + "\n"},
 		{"deny-delete", CGI{Receive: true, Length: int64(len(del))}, del, "git-receive-pack-result", "ng " + u.Ref + " denied\n"},
 		{"fetch-discovery", CGI{Discovery: true}, "", "git-upload-pack-advertisement", "# service=git-upload-pack"},
@@ -324,7 +331,19 @@ func testPrivateHTTP(t *testing.T, path string) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			files := new(kernelFiles)
-			ep, ticket, err := filepipe.New(files)
+			update := u
+			var backend repofs.Channel = files
+			if tc.name == "push-pack" {
+				update = push
+				storage := newPackFiles(t, files)
+				backend = storage
+				defer func() {
+					if _, e := storage.root.Stat("objects/" + push.New[:2] + "/" + push.New[2:]); e != nil {
+						t.Error(e)
+					}
+				}()
+			}
+			ep, ticket, err := filepipe.New(backend)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -350,9 +369,9 @@ func testPrivateHTTP(t *testing.T, path string) {
 			calls := 0
 			if tc.req.Receive && !tc.req.Discovery {
 				launch.Writable = 1
-				gate, err = receive.New(receive.Intent{Updates: []receive.Update{u}, ReportV2: true}, func(context.Context, receive.Intent) (map[string]bool, error) {
+				gate, err = receive.New(receive.Intent{Updates: []receive.Update{update}, ReportV2: true}, func(context.Context, receive.Intent) (map[string]bool, error) {
 					calls++
-					return map[string]bool{u.Ref: tc.name == "allow-delete"}, nil
+					return map[string]bool{update.Ref: tc.name != "deny-delete"}, nil
 				})
 				if err != nil {
 					t.Fatal(err)
