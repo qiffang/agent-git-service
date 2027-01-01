@@ -137,6 +137,9 @@ func (s *stmt) ExecContext(_ context.Context, args []driver.NamedValue) (driver.
 			return driver.RowsAffected(0), nil
 		}
 	case claim:
+		if f.locks != 1 {
+			f.t.Fatal("claim without one gate lock", f.locks)
+		}
 		if f.claims == 0 {
 			f.grant = bytes.Clone(args[10].Value.([]byte))
 		}
@@ -333,7 +336,7 @@ func TestAdmission(t *testing.T) {
 	ctx := t.Context()
 	req := &pb.SessionStart{SessionId: strings.Repeat("a", 64), OpId: "o", Scope: &pb.WorkspaceScope{TenantId: "t", FsId: "ws", FsGeneration: 3, DataAuthEpoch: 1}, Principal: &pb.VerifiedPrincipal{SubjectType: "credential_lineage", SubjectId: "iam:x", Space: "space"}, Limits: &pb.SessionLimits{DeadlineUnixMs: time.Now().Add(time.Minute).UnixMilli()}}
 	epoch, e := a.Admit(ctx, req)
-	if e != nil || epoch != 7 || f.locks != 1 {
+	if e != nil || epoch != 7 || f.locks != 0 || f.claims != 1 || f.commits != 2 {
 		t.Fatal(epoch, e)
 	}
 	if e := a.Check(ctx, req, epoch); e != nil || f.locks != 0 {

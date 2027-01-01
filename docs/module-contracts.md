@@ -265,6 +265,9 @@ this package.
 
 A repository bind requires whole-repository read access even on a write
 operation. The first publication seals mutation admission for that binding.
+Merge planning walks both tips newest first, sharing a budget of 4096
+distinct commits. Stop at the common frontier once the lowest common
+ancestor is unique. Reject ambiguous or over-budget merges with HTTP 405.
 Read pending merges as open in lists. Detail, duplicate creation and merge
 requests query the original operation through the configured backend.
 Keep the fence on unknown results. For an expired result, check whether
@@ -399,8 +402,9 @@ the credential, workspace state and scopes, reject pending revocations
 and coordinate subsequent changes through both epochs and stream cancellation.
 AGS makes no cross-service query while holding its gate lock.
 
-Admission deletes at most 32 expired sessions for the same tenant and
-filesystem. Within one stream and epoch, reuse successful metadata checks
+After successful admission, a separate best-effort transaction with a
+100 ms timeout deletes at most 32 expired sessions in the same tenant and
+filesystem. Cleanup failure does not invalidate the admission. Within one stream and epoch, reuse successful metadata checks
 for less than 900 ms from their start. Always check again before binding,
 publishing refs or sending the response head.
 On admission and each subsequent check, validate the request deadline,

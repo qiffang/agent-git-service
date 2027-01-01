@@ -349,8 +349,21 @@ func TestOwnerEnrollment(t *testing.T) {
 		})
 	}
 }
+func TestCleanupFailureDoesNotUndoAdmission(t *testing.T) {
+	s, f := fixture(t, expireSessions)
+	f.owner = &ownerRows{epoch: 7, next: 9}
+	a, _ := s.WithPolicy(&enrollmentPolicy{fake: f})
+	r := ownerStart()
+	if epoch, err := a.Admit(t.Context(), r); err != nil || epoch != 7 || f.rollbacks != 1 || f.owner.session != r.SessionId {
+		t.Fatal(epoch, err, f.rollbacks, f.owner.session)
+	}
+	if err := a.Check(t.Context(), r, 7); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOwnerEnrollmentRefusals(t *testing.T) {
-	for _, name := range []string{"deny", "outage", "revoke", "missing", "overflow", "clone", "mismatch", "disabled", "replay", "no policy", incrementSequence, insertOwner, insertUser, expireSessions, claim, insertSubject} {
+	for _, name := range []string{"deny", "outage", "revoke", "missing", "overflow", "clone", "mismatch", "disabled", "replay", "no policy", incrementSequence, insertOwner, insertUser, claim, insertSubject} {
 		t.Run(name, func(t *testing.T) {
 			s, f := fixture(t, name)
 			d := &ownerRows{epoch: 7, next: 9}
@@ -452,7 +465,7 @@ func TestKeyAdmission(t *testing.T) {
 		{"scoped_api_key", "drive9_apikey:k", "key-535628c7a28149dc"},
 		{"credential_lineage", "iam:actor", "key-d46007b038937f43"},
 	} {
-		for _, fail := range []string{"", incrementSequence, insertUser, expireSessions, claim, insertSubject} {
+		for _, fail := range []string{"", incrementSequence, insertUser, claim, insertSubject} {
 			t.Run(tc.kind+"/"+fail, func(t *testing.T) {
 				store, f := fixture(t, "")
 				f.owner = &ownerRows{epoch: 7, next: 9, owner: 8, enabled: true, repo: reservation{id: 10, op: "create:old", ready: true}, subjectType: tc.kind, subjectID: tc.id}

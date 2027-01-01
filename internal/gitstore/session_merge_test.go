@@ -26,7 +26,15 @@ func TestSessionMergePrepare(t *testing.T) {
 	}
 	head := prepare("head")
 	other := prepare("other")
-	merge, err := s.PrepareMerge(ctx, base, head, sig, "merge")
+	plan, err := s.PlanMerge(ctx, base, head)
+	if err != nil || !plan.UpToDate() {
+		t.Fatal(err, plan)
+	}
+	otherSession, _ := newSession(t)
+	if _, e := otherSession.PrepareMerge(ctx, plan, sig, "merge"); !errors.Is(e, ErrSession) {
+		t.Fatal(e)
+	}
+	merge, err := s.PrepareMerge(ctx, plan, sig, "merge")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,17 +50,21 @@ func TestSessionMergePrepare(t *testing.T) {
 	if err != nil || c.TreeHash != h.TreeHash || len(c.ParentHashes) != 2 || c.ParentHashes[0] != base || c.ParentHashes[1] != head || c.Author.Name != sig.Name || c.Committer.Email != sig.Email || c.Message != "merge" {
 		t.Fatal(c, err)
 	}
-	if _, err = s.PrepareMerge(ctx, head, base, sig, "merge"); !errors.Is(err, ErrNothingToMerge) {
+	if _, err = s.PlanMerge(ctx, head, base); !errors.Is(err, ErrNothingToMerge) {
 		t.Fatal(err)
 	}
-	if _, err = s.PrepareMerge(ctx, other, head, sig, "merge"); !errors.Is(err, ErrSessionMergeConflict) {
+	diverged, err := s.PlanMerge(ctx, other, head)
+	if err != nil || diverged.UpToDate() {
+		t.Fatal(err, diverged)
+	}
+	if _, err = s.PrepareMerge(ctx, diverged, sig, "merge"); !errors.Is(err, ErrSessionMergeConflict) {
 		t.Fatal(err)
 	}
 	if got, err := s.HeadSHA(ctx, "main"); err != nil || got != base.String() || f.writes != 1 {
 		t.Fatal(got, err, f.writes)
 	}
 	f.deny = true
-	if _, err = s.PrepareMerge(ctx, base, head, sig, "merge"); !errors.Is(err, ErrSession) {
+	if _, err = s.PrepareMerge(ctx, plan, sig, "merge"); !errors.Is(err, ErrSession) {
 		t.Fatal(err)
 	}
 }

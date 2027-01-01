@@ -152,8 +152,8 @@ func (t *pullRequest) merge(ctx context.Context, op *gateway.Operation, p pull, 
 	}
 	p.head, p.base = live.Head.SHA, live.Base.SHA
 	head, base := plumbing.NewHash(p.head), plumbing.NewHash(p.base)
-	behind, err := t.repo.FastForward(ctx, head, base)
-	if behind || errors.Is(err, gitstore.ErrAncestryLimit) {
+	plan, err := t.repo.PlanMerge(ctx, base, head)
+	if errors.Is(err, gitstore.ErrNothingToMerge) || errors.Is(err, gitstore.ErrMultipleMergeBases) || errors.Is(err, gitstore.ErrAncestryLimit) {
 		return 405, nil, nil
 	}
 	if err != nil {
@@ -162,13 +162,7 @@ func (t *pullRequest) merge(ctx context.Context, op *gateway.Operation, p pull, 
 	if in.SHA != nil && *in.SHA != p.head {
 		return 409, nil, nil
 	}
-	t.fresh, err = t.repo.FastForward(ctx, base, head)
-	if errors.Is(err, gitstore.ErrAncestryLimit) {
-		return 405, nil, nil
-	}
-	if err != nil {
-		return 503, nil, nil
-	}
+	t.fresh = plan.UpToDate()
 	var login string
 	err = t.transaction(ctx, func(ctx context.Context, q policyRead) error {
 		var e error
@@ -182,9 +176,9 @@ func (t *pullRequest) merge(ctx context.Context, op *gateway.Operation, p pull, 
 		return refStatus(err), nil, nil
 	}
 	sig := object.Signature{Name: login, Email: login + "@users.noreply.drive9.local", When: time.Now().UTC()}
-	hash, err := t.repo.PrepareMerge(ctx, base, head, sig, in.message(p))
+	hash, err := t.repo.PrepareMerge(ctx, plan, sig, in.message(p))
 	switch {
-	case errors.Is(err, gitstore.ErrNothingToMerge), errors.Is(err, gitstore.ErrMultipleMergeBases), errors.Is(err, gitstore.ErrAncestryLimit), errors.Is(err, gitstore.ErrSessionTreeLimit), errors.Is(err, gitstore.ErrSessionMergeConflict):
+	case errors.Is(err, gitstore.ErrSessionTreeLimit), errors.Is(err, gitstore.ErrSessionMergeConflict):
 		return 405, nil, nil
 	case err != nil:
 		return 503, nil, nil

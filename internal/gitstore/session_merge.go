@@ -10,12 +10,19 @@ import (
 
 var ErrNothingToMerge = errors.New("head is already merged")
 
-// PrepareMerge writes immutable objects on the bound stream. Publication
-// remains separate so the caller can first persist the intended commit ID.
-func (s *RepoSession) PrepareMerge(ctx context.Context, base, head plumbing.Hash, author object.Signature, message string) (plumbing.Hash, error) {
+// MergePlan pins the trees and both parents while the caller checks policy.
+type MergePlan struct {
+	session                        *RepoSession
+	base, head, ancestor           plumbing.Hash
+	commonTree, baseTree, headTree plumbing.Hash
+}
+
+func (p MergePlan) UpToDate() bool { return p.ancestor == p.base }
+
+func (s *RepoSession) PlanMerge(ctx context.Context, base, head plumbing.Hash) (MergePlan, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var zero plumbing.Hash
+	var zero MergePlan
 	if s.closing.Load() || s.store == nil || base.IsZero() || head.IsZero() {
 		return zero, ErrSession
 	}
@@ -44,12 +51,32 @@ func (s *RepoSession) PrepareMerge(ctx context.Context, base, head plumbing.Hash
 	if ancestor == head {
 		return zero, ErrNothingToMerge
 	}
-	m := sessionTreeMerge{load: repo.TreeObject}
-	tree, err := m.merge(ctx, trees[ancestor], trees[base], trees[head], true)
+	return MergePlan{s, base, head, ancestor, trees[ancestor], trees[base], trees[head]}, nil
+}
+
+// PrepareMerge writes immutable objects on the bound stream. Publication
+// remains separate so the caller can first persist the intended commit ID.
+func (s *RepoSession) PrepareMerge(ctx context.Context, plan MergePlan, author object.Signature, message string) (plumbing.Hash, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var zero plumbing.Hash
+	if s.closing.Load() || s.store == nil || plan.session != s {
+		return zero, ErrSession
+	}
+	b := s.store.bound
+	if err := b.check(ctx, b.name, true); err != nil {
+		return zero, err
+	}
+	repo, err := s.store.open(ctx, b.name)
 	if err != nil {
 		return zero, err
 	}
-	commit := object.Commit{Author: author, Committer: author, ParentHashes: []plumbing.Hash{base, head}, Message: message, TreeHash: tree}
+	m := sessionTreeMerge{load: repo.TreeObject}
+	tree, err := m.merge(ctx, plan.commonTree, plan.baseTree, plan.headTree, true)
+	if err != nil {
+		return zero, err
+	}
+	commit := object.Commit{Author: author, Committer: author, ParentHashes: []plumbing.Hash{plan.base, plan.head}, Message: message, TreeHash: tree}
 	enc := new(plumbing.MemoryObject)
 	if err = commit.Encode(enc); err != nil {
 		return zero, err

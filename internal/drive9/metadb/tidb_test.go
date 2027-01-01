@@ -96,7 +96,7 @@ func TestTiDBAdmission(t *testing.T) {
 		}
 		replicas = append(replicas, a)
 	}
-	// The losing admission must roll back its cleanup with the duplicate claim.
+	// Only the successful admission should attempt a cleanup batch.
 	for i := 0; i < 34; i++ {
 		fs := k.fs
 		if i == 33 {
@@ -134,6 +134,31 @@ func TestTiDBAdmission(t *testing.T) {
 	if e := replicas[1].Check(ctx, req, 1); e != nil {
 		t.Fatal(e)
 	}
+	// Hold the remaining expired row throughout a second admission. Only
+	// its cleanup may time out; the session must already be usable.
+	lock, err := setup.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback()
+	var expires int64
+	if err = lock.QueryRowContext(ctx, "SELECT expires_ms FROM ags_sessions WHERE tenant_id=? AND fs_id=? AND session_id=? FOR UPDATE", k.tenant, k.fs, fmt.Sprintf("%064d", 32)).Scan(&expires); err != nil || expires != 33 {
+		t.Fatal(expires, err)
+	}
+	short, cancelShort := context.WithTimeout(ctx, 3*time.Second)
+	defer cancelShort()
+	req.SessionId = strings.Repeat("b", 64)
+	req.OpId = "contended"
+	if epoch, err := replicas[0].Admit(short, req); err != nil || epoch != 1 {
+		t.Fatal(epoch, err)
+	}
+	if err := replicas[1].Check(short, req, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	req.SessionId, req.OpId = id, "op"
 	bump := &pb.CoordinateAuthEpochRequest{TenantId: k.tenant, FsId: k.fs, FsGeneration: 1, ChangeId: "change", BumpMetaEpoch: true}
 	for _, a := range replicas {
 		wg.Go(func() {

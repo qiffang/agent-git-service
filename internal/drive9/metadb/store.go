@@ -335,9 +335,6 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 			}
 			return nil
 		}
-		if _, e = tx.ExecContext(ctx, expireSessions, k.tenant, k.fs, time.Now().UnixMilli()); e != nil {
-			return e
-		}
 		e = exactlyOne(tx.ExecContext(ctx, claim, k.tenant, k.fs, id, v.generation, start.OpId, start.Limits.DeadlineUnixMs, user, v.epoch, sub.Type, sub.ID, digest[:]))
 		var dbErr *mysql.MySQLError
 		if errors.As(e, &dbErr) && dbErr.Number == 1062 {
@@ -357,6 +354,15 @@ func (a *Authority) verify(ctx context.Context, start *pb.SessionStart, expected
 	}
 	if e = a.policy.Authorize(ctx, start, user, epoch); e != nil {
 		return 0, e
+	}
+	if admit {
+		// Never hold admission locks while competing for expired rows.
+		cleanup, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		_ = a.run(cleanup, k, func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, expireSessions, k.tenant, k.fs, time.Now().UnixMilli())
+			return err
+		})
 	}
 	return epoch, nil
 }
