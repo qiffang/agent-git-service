@@ -690,6 +690,12 @@ func encodeGitCommit(treeHash, parentHash plumbing.Hash, message string, at time
 }
 
 func (s *Store) persistGitObjects(ctx context.Context, fullName string, objects []encodedGitObject) error {
+	if b := s.bound; b != nil {
+		if err := b.check(ctx, fullName, true); err != nil {
+			return err
+		}
+		return persistGitObjects(ctx, []encodedObjectWriter{b.storage()}, objects)
+	}
 	dir, err := s.repoPath(ctx, fullName)
 	if err != nil {
 		return err

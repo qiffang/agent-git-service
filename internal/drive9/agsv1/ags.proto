@@ -1,0 +1,624 @@
+syntax = "proto3";
+
+package ags.v1;
+
+option go_package = "github.com/ngaut/agent-git-service/internal/drive9/agsv1";
+
+// AGSGateway is hosted by the stateless shared AGS deployment and dialed by
+// Drive9 Server per inbound HTTP request. Carrying the HTTP request/response
+// stream and the repo-jailed filesystem/publish channel on the same gRPC stream
+// guarantees 1-to-1 request/capability pairing without client-routable IDs.
+service AGSGateway {
+  rpc Handle(stream ServerFrame) returns (stream AGSFrame);
+  rpc InitializeWorkspace(InitializeWorkspaceRequest) returns (InitializeWorkspaceResponse);
+  rpc CoordinateAuthEpoch(CoordinateAuthEpochRequest) returns (CoordinateAuthEpochResponse);
+}
+
+// Drive9GitBackend is hosted by Drive9 Server and dialed by shared AGS pods for
+// out-of-band background outbox tasks (Wiki compaction/projection/repair,
+// auto-merge, webhook re-verification) and cross-DB auth_epoch coordination.
+service Drive9GitBackend {
+  rpc OpenBackgroundSession(stream AGSBackgroundFrame) returns (stream ServerBackgroundFrame);
+  rpc CoordinateAuthEpoch(CoordinateAuthEpochRequest) returns (CoordinateAuthEpochResponse);
+  rpc QueryOperationResult(QueryOperationResultRequest) returns (QueryOperationResultResponse);
+}
+
+enum ProtocolVersion {
+  PROTOCOL_VERSION_UNSPECIFIED = 0;
+  PROTOCOL_VERSION_V1 = 1;
+}
+
+enum RepoSlot {
+  REPO_SLOT_UNSPECIFIED = 0;
+  REPO_SLOT_PRIMARY = 1;       // Single-repo target, or destination repo in Fork / cross-repo PR.
+  REPO_SLOT_SECONDARY_SRC = 2; // Read-only source repo in same-K Fork / cross-repo PR.
+}
+
+enum AccessMode {
+  ACCESS_MODE_UNSPECIFIED = 0;
+  ACCESS_MODE_READ_ONLY = 1;
+  ACCESS_MODE_READ_WRITE = 2;
+}
+
+enum NodeKind {
+  NODE_KIND_UNSPECIFIED = 0;
+  NODE_KIND_FILE = 1;
+  NODE_KIND_DIR = 2;
+  NODE_KIND_SYMLINK = 3;
+}
+
+enum OperationOutcome {
+  OPERATION_OUTCOME_UNSPECIFIED = 0;
+  OPERATION_OUTCOME_COMMITTED = 1;
+  OPERATION_OUTCOME_ABORTED = 2;
+  OPERATION_OUTCOME_UNKNOWN = 3;
+}
+
+// WorkspaceScope is the immutable K = (tenant_id, fs_id) + fs_generation bound
+// by Drive9 Server after entrypoint authentication. Downstream messages never
+// override K.
+message WorkspaceScope {
+  string tenant_id = 1;      // Canonical customer / organization owner ID (non-empty).
+  string fs_id = 2;          // Canonical Drive9 Workspace ID (meta.Tenant.ID, non-empty).
+  int64 fs_generation = 3;   // Monotonic fs_registry.fs_id generation for rebuild fencing.
+  uint64 data_auth_epoch = 4; // Strongly sampled Data-Plane perm_gates auth_epoch BEFORE policy check.
+}
+
+// VerifiedPrincipal carries the Drive9-authenticated caller identity mapped
+// strictly within WorkspaceScope K.
+message VerifiedPrincipal {
+  string subject_type = 1;          // "workspace_owner" | "credential_lineage" | "scoped_api_key" | "system_maint"
+  string subject_id = 2;            // Immutable principal identifier within Drive9.
+  string api_key_id = 3;            // Backing Drive9 API key ID when applicable.
+  int32 api_key_version = 4;        // Proven live token version.
+  string space = 5;                 // Resolved canonical space ID (g... / ga... / gs...) within K.
+  string scoped_repo_name = 6;      // Non-empty when credential is restricted to a single repo name.
+  repeated string allowed_actions = 7; // Subset of ["read", "write", "create"].
+  bool workspace_read_only = 8;     // True when Drive9 Workspace is in read-only mode.
+}
+
+message SessionLimits {
+  uint32 max_inflight_ops = 1;    // Credit window; default 8. Queue/backpressure, never abort on full.
+  uint32 max_frame_bytes = 2;     // Max bytes per data frame; default 262144 (256 KiB).
+  int64 max_push_bytes = 3;       // Max inbound receive-pack / request body bytes.
+  int64 max_asset_bytes = 4;      // Max single non-Git asset size; default 1 GiB.
+  int64 deadline_unix_ms = 5;     // Hard session deadline.
+}
+
+message HeaderValues {
+  repeated string values = 1;
+}
+
+message HttpRequestMeta {
+  string method = 1;
+  string path = 2;       // Stripped AGS-relative path (e.g. "/<space>/<repo>.git/git-receive-pack" or "/api/v3/...").
+  string raw_query = 3;
+  map<string, HeaderValues> headers = 4; // Sanitized headers; client auth/internal headers stripped by Server.
+  int64 content_length = 5;              // -1 when chunked / unknown length.
+  string public_base_url = 6;            // Explicit per-request base URL for transform URL generation.
+  bool has_body = 7;                     // False when request has no body (GET/HEAD/0-byte); true when Server awaits HttpBodyCredit to stream HttpBodyChunk frames.
+}
+
+message HttpBodyChunk {
+  bytes data = 1;
+  bool eof = 2;
+}
+
+// HttpBodyCredit grants application-level receive credits (in frames of up to
+// max_frame_bytes, default 256 KiB) from AGS to Drive9 Server so inbound HTTP
+// request body chunks never fill the shared gRPC stream or block FsResponse frames.
+// AGS only grants credits for pre-reserved local buffer slots, so its gRPC Recv()
+// loop never blocks while Git/FUSE waits on FsResponse.
+message HttpBodyCredit {
+  uint32 chunks = 1;
+}
+
+message HttpResponseHead {
+  int32 status_code = 1;
+  map<string, HeaderValues> headers = 2;
+}
+
+message HttpResponseChunk {
+  bytes data = 1;
+  bool eof = 2;
+}
+
+message ExpectedRefIntent {
+  string ref_name = 1; // Fully-qualified ref (e.g. "refs/heads/main").
+  string old_oid = 2;  // 40-hex SHA-1 (all-zero for create).
+  string new_oid = 3;  // 40-hex SHA-1 (all-zero for delete).
+}
+
+message FrozenPushIntent {
+  bool atomic = 1;
+  repeated ExpectedRefIntent refs = 2;
+  bool has_push_options = 3;
+  repeated bytes push_options = 4; // Raw non-NUL/non-LF option bytes (preserves UTF-8, non-UTF-8, TAB, CR verbatim).
+  repeated string shallow_oids = 5;
+  bool report_status_v2 = 6;
+}
+
+message SessionStart {
+  uint32 protocol_version = 1; // Must be PROTOCOL_VERSION_V1 (1).
+  string session_id = 2;       // Server-assigned one-time 256-bit hex session ID.
+  string op_id = 3;            // Server-assigned persistent operation ID for idempotency & recovery.
+  WorkspaceScope scope = 4;
+  VerifiedPrincipal principal = 5;
+  SessionLimits limits = 6;
+  HttpRequestMeta http_request = 7;
+  FrozenPushIntent push_intent = 8; // Populated by Server when request is Smart HTTP git-receive-pack POST.
+}
+
+message SessionStarted {
+  uint32 protocol_version = 1; // Must be PROTOCOL_VERSION_V1 (1).
+  uint64 meta_auth_epoch = 2;  // Sampled by AGS on its MetaDB BEFORE AGS authorization check.
+}
+
+message SessionRejected {
+  string error_code = 1;
+  string message = 2;
+  int32 http_status = 3;
+}
+
+message RevokeOrCancel {
+  string reason = 1;           // "auth_revoked" | "lease_expired" | "client_canceled" | "deadline_exceeded"
+  uint64 new_data_auth_epoch = 2;
+}
+
+message SessionFinish {
+  bool completed = 1;
+  string error_code = 2;
+}
+
+// BindRepoRequest binds REPO_SLOT_PRIMARY or REPO_SLOT_SECONDARY_SRC to an
+// immutable repo_id within the stream's already-fixed WorkspaceScope K.
+// AGS cannot specify tenant_id, fs_id, or arbitrary filesystem paths here:
+// Drive9 Server derives /.drive9-git[-suffix]/repos/<repo_id>.git internally.
+message BindRepoRequest {
+  uint64 req_seq = 1;
+  RepoSlot slot = 2;
+  string repo_id = 3;          // Immutable repository UUID/ID allocated in AGS MetaDB under K.
+  string repo_name = 4;        // Canonical repo base name for Server-side APIKeyGitScope intersection check.
+  string space = 5;            // Space ID within K for scope verification.
+  AccessMode mode = 6;         // READ_ONLY or READ_WRITE (SECONDARY_SRC must be READ_ONLY).
+  bool create_if_missing = 7;  // True only on controlled initial bare-repo creation.
+  string default_branch = 8;   // Optional initial HEAD target (e.g. "refs/heads/main") when create_if_missing=true.
+  string op_id = 9;            // Optional sub-operation ID; defaults to SessionStart.op_id.
+}
+
+message BindRepoResponse {
+  uint64 req_seq = 1;
+  string error_code = 2;
+  int32 errno = 3;
+  string message = 4;
+  RepoSlot slot = 5;
+  int64 write_generation = 6;  // Assigned repo write lease generation when mode == READ_WRITE.
+  int64 read_snapshot_gen = 7; // Assigned repo read lease generation.
+  FileAttr root_attr = 8;
+}
+
+message ServerFrame {
+  oneof payload {
+    SessionStart start = 1;
+    HttpBodyChunk http_body = 2;
+    BindRepoResponse bind_repo_response = 3;
+    FsResponse fs_response = 4;
+    AssetResponse asset_response = 5;
+    RevokeOrCancel cancel = 6;
+  }
+}
+
+message AGSFrame {
+  oneof payload {
+    SessionStarted started = 1;
+    SessionRejected rejected = 2;
+    BindRepoRequest bind_repo = 3;
+    FsRequest fs_request = 4;
+    AssetRequest asset_request = 5;
+    HttpResponseHead http_response_head = 6;
+    HttpResponseChunk http_response_chunk = 7;
+    SessionFinish finish = 8;
+    HttpBodyCredit http_body_credit = 9;
+  }
+}
+
+// Background outbox session frames (no customer HTTP request).
+message BackgroundSessionStart {
+  uint32 protocol_version = 1;
+  string task_id = 2;
+  string op_id = 3;
+  string task_kind = 4;           // "wiki_compact" | "wiki_repair" | "wiki_project" | "auto_merge" | "gc"
+  string tenant_id = 5;
+  string fs_id = 6;
+  int64 fs_generation = 7;
+  VerifiedPrincipal delegated_principal = 8; // Original delegating subject or registered system_maint principal.
+  uint64 observed_meta_auth_epoch = 9;
+}
+
+message BackgroundSessionAccepted {
+  uint32 protocol_version = 1;
+  string session_id = 2;
+  uint64 data_auth_epoch = 3;
+  SessionLimits limits = 4;
+}
+
+message AGSBackgroundFrame {
+  oneof payload {
+    BackgroundSessionStart start = 1;
+    BindRepoRequest bind_repo = 2;
+    FsRequest fs_request = 3;
+    AssetRequest asset_request = 4;
+    SessionFinish finish = 5;
+  }
+}
+
+message ServerBackgroundFrame {
+  oneof payload {
+    BackgroundSessionAccepted accepted = 1;
+    SessionRejected rejected = 2;
+    BindRepoResponse bind_repo_response = 3;
+    FsResponse fs_response = 4;
+    AssetResponse asset_response = 5;
+    RevokeOrCancel cancel = 6;
+  }
+}
+
+// ── Repo-Jailed Filesystem & Atomic Ref Publish Protocol (v4 §6 & §10) ──
+
+message FileAttr {
+  string local_node_id = 1; // Stream-scoped opaque node token (never a raw cross-stream global inode).
+  NodeKind kind = 2;
+  uint32 mode = 3;
+  uint32 nlink = 4;
+  int64 size = 5;
+  int64 revision = 6;
+  int64 mtime_ms = 7;
+  int64 ctime_ms = 8;
+}
+
+message DirEntry {
+  string name = 1;
+  NodeKind kind = 2;
+  FileAttr attr = 3;
+}
+
+enum OpenFlags {
+  OPEN_FLAGS_UNSPECIFIED = 0;
+  OPEN_RDONLY = 1;
+  OPEN_WRONLY = 2;
+  OPEN_RDWR = 3;
+}
+
+message FsOpenOp {
+  string rel_path = 1;  // Repo-relative canonical path ("" or "/" for repo root; "objects/pack/...").
+  OpenFlags flags = 2;
+  bool create = 3;
+  bool exclusive = 4;
+  bool trunc = 5;
+  uint32 mode = 6;
+}
+
+message FsStatOp {
+  string rel_path = 1;
+  uint64 handle_id = 2; // If non-zero, fstat on open handle; otherwise lstat/stat on rel_path.
+  bool follow_symlinks = 3;
+}
+
+message FsReadDirOp {
+  string rel_path = 1;
+  string cursor = 2;
+  uint32 limit = 3;
+  bool include_attrs = 4;
+}
+
+message FsReadLinkOp {
+  string rel_path = 1;
+}
+
+message FsReadAtOp {
+  uint64 handle_id = 1;
+  int64 offset = 2;
+  uint32 length = 3; // Up to max_frame_bytes (256 KiB per response frame; larger reads split across frames or paged).
+}
+
+message FsWriteAtOp {
+  uint64 handle_id = 1;
+  int64 offset = 2;
+  bytes data = 3;     // At most 256 KiB per frame.
+  bool append = 4;    // Atomically pins append offset on first execution; retries reuse pinned offset.
+}
+
+message FsTruncateOp {
+  uint64 handle_id = 1;
+  string rel_path = 2; // Used when handle_id == 0.
+  int64 size = 3;
+}
+
+message FsCreateExclOp {
+  string rel_path = 1;
+  uint32 mode = 2;
+}
+
+message FsMkdirOp {
+  string rel_path = 1;
+  uint32 mode = 2;
+}
+
+message FsSymlinkOp {
+  string rel_path = 1;
+  string target = 2; // Must stay strictly relative within repo tree when applicable; external escapes rejected.
+}
+
+message FsLinkOp {
+  string old_rel_path = 1;
+  string new_rel_path = 2; // Same-repo hardlink only (e.g. Git loose object tmp -> final publish).
+}
+
+message FsRenameOp {
+  string old_rel_path = 1;
+  string new_rel_path = 2;
+  bool no_replace = 3;
+}
+
+message FsRemoveOp {
+  string rel_path = 1;
+  bool directory = 2;
+}
+
+message FsChmodOp {
+  string rel_path = 1;
+  uint64 handle_id = 2;
+  uint32 mode = 3;
+}
+
+message FsUtimesOp {
+  string rel_path = 1;
+  int64 mtime_ms = 2;
+}
+
+message FsFlushOp {
+  uint64 handle_id = 1;
+}
+
+message FsFsyncOp {
+  uint64 handle_id = 1;
+  string rel_path = 2; // Optional directory fsync when handle_id == 0.
+}
+
+message FsCloseOp {
+  uint64 handle_id = 1;
+}
+
+message FsResultOp {
+  uint64 target_mut_seq = 1; // Query outcome of an earlier mutating operation on this stream.
+}
+
+message RefMutation {
+  string ref_name = 1;       // e.g. "refs/heads/main", "refs/tags/v1.0", "refs/pull/1/head".
+  string old_oid = 2;        // Expected 40-hex SHA-1 (40 '0's for create).
+  string new_oid = 3;        // Target 40-hex SHA-1 (40 '0's for delete).
+  bool allow_non_ff = 4;     // True only when caller & branch policy explicitly permit force/delete.
+}
+
+message FsPublishRefsOp {
+  bool atomic = 1;
+  repeated RefMutation updates = 2;
+  string source = 3; // "proc_receive" | "go_commit" | "wiki" | "merge" | "rebase" | "auto_merge" | "repair" | "fork"
+  bool has_push_options = 4;
+  repeated bytes push_options = 5; // Raw non-NUL/non-LF option bytes matching FrozenPushIntent.push_options.
+}
+
+message FsSetHeadOp {
+  string expected_target = 1; // Empty on initial creation, or current symbolic ref (e.g. "refs/heads/master").
+  string new_target = 2;      // Target branch symbolic ref (e.g. "refs/heads/main").
+}
+
+message FsRepairLocksOp {
+  bool dry_run = 1;
+}
+
+// FsImportApprovedObjectsOp exports only the self-contained reachable Git
+// object closure of approved_src_refs (or specific approved_oids verified
+// reachable from approved_src_refs) from src_slot (REPO_SLOT_SECONDARY_SRC,
+// READ_ONLY, same K) into this request's target slot (REPO_SLOT_PRIMARY,
+// READ_WRITE, same K), expanding any pack deltas so zero unreferenced/denied
+// mixed-pack objects or external delta bases cross repository boundaries (v4 §10.3).
+message FsImportApprovedObjectsOp {
+  RepoSlot src_slot = 1;
+  repeated string approved_src_refs = 2;
+  repeated string target_oids = 3;
+}
+
+// FsRequest mut_seq contract:
+//   - mut_seq == 0: pure read & repeatable barrier ops:
+//       * open (when flags == OPEN_RDONLY && !create && !trunc)
+//       * stat, read_dir, read_link, read_at, result
+//       * flush, fsync (repeatable barriers returning cumulative/sync status)
+//       * close on a read-only handle (mut_seq >= 1 is also accepted in-memory)
+//   - mut_seq >= 1 (strictly increasing per stream): all mutating & durable-close ops:
+//       * open (when create || trunc || flags != OPEN_RDONLY)
+//       * write_at, truncate, create_excl, mkdir, symlink, link, rename, remove, chmod, utimes
+//       * close on a writable handle (bound to close sequence per v4 §10.1)
+//       * publish_refs, set_head, repair_locks, import_approved_objects
+message FsRequest {
+  uint64 req_seq = 1;  // Unique per-request transport correlation ID on this stream.
+  uint64 mut_seq = 2;  // Monotonic mutation sequence (see contract above) for idempotency.
+  RepoSlot slot = 3;   // Defaults to REPO_SLOT_PRIMARY (1).
+  oneof op {
+    FsOpenOp open = 10;
+    FsStatOp stat = 11;
+    FsReadDirOp read_dir = 12;
+    FsReadLinkOp read_link = 13;
+    FsReadAtOp read_at = 14;
+    FsWriteAtOp write_at = 15;
+    FsTruncateOp truncate = 16;
+    FsCreateExclOp create_excl = 17;
+    FsMkdirOp mkdir = 18;
+    FsSymlinkOp symlink = 19;
+    FsLinkOp link = 20;
+    FsRenameOp rename = 21;
+    FsRemoveOp remove = 22;
+    FsChmodOp chmod = 23;
+    FsUtimesOp utimes = 24;
+    FsFlushOp flush = 25;
+    FsFsyncOp fsync = 26;
+    FsCloseOp close = 27;
+    FsResultOp result = 28;
+    FsPublishRefsOp publish_refs = 29;
+    FsSetHeadOp set_head = 30;
+    FsRepairLocksOp repair_locks = 31;
+    FsImportApprovedObjectsOp import_approved_objects = 32;
+  }
+}
+
+message RefPublishStatus {
+  string ref_name = 1;
+  bool ok = 2;
+  string message = 3;       // Reject reason for proc-receive "ng <ref> <message>" when ok == false.
+  string committed_oid = 4; // Resulting OID when ok == true.
+}
+
+message FsResponse {
+  uint64 req_seq = 1;
+  uint64 mut_seq = 2;
+  int32 errno = 3;             // 0 on success; standard Linux POSIX errno (ENOENT=2, EIO=5, EACCES=13, EEXIST=17, EXDEV=18, ENOTDIR=20, EISDIR=21, EINVAL=22, ENOSPC=28, EROFS=30, ENOTEMPTY=39, ESTALE=116, etc.).
+  string error_code = 4;       // Canonical machine code ("" on success, "ERR_PROTECTED_GIT_PATH", "ERR_AUTH_EPOCH_MISMATCH", "ERR_WRITE_GEN_FENCED", "ERR_QUOTA_EXCEEDED", "ERR_COMMIT_UNKNOWN", etc.).
+  string message = 5;
+  uint64 handle_id = 6;        // Populated for FsOpenOp.
+  FileAttr attr = 7;           // Populated for Open/Stat/CreateExcl/Mkdir/WriteAt/Truncate/Chmod/Utimes.
+  repeated DirEntry entries = 8;
+  string next_cursor = 9;
+  string link_target = 10;
+  bytes data = 11;             // Populated for FsReadAtOp (<= 256 KiB).
+  bool eof = 12;
+  int64 bytes_written = 13;
+  int64 pinned_offset = 14;    // Effective write offset (for append idempotency verification).
+  OperationOutcome outcome = 15; // Populated for FsResultOp.
+  repeated RefPublishStatus ref_statuses = 16; // Populated for FsPublishRefsOp in exact input order.
+  uint32 repaired_operations = 17; // Populated for FsRepairLocksOp.
+  uint32 imported_objects = 18;    // Populated for FsImportApprovedObjectsOp.
+}
+
+// ── Non-Git Scoped Asset Storage (/.drive9-git[-suffix]/assets/..., v4 §9.2) ──
+
+message AssetKey {
+  string category = 1;       // "wiki_blob" | "gist" | "release_asset" | "actions_artifact" | "actions_cache" | "pages_build" | "workflow_log"
+  string owner_scope_id = 2; // Immutable repo_id or K-scoped user_id owning the asset.
+  string object_id = 3;      // Immutable versioned object ID or content SHA within K.
+}
+
+message AssetPutBeginOp {
+  AssetKey key = 1;
+  int64 expected_size = 2; // -1 if unknown upfront; metered in chunks up to max_asset_bytes (1 GiB).
+  string content_type = 3;
+}
+
+message AssetPutChunkOp {
+  uint64 upload_handle = 1;
+  int64 offset = 2;
+  bytes data = 3; // <= 256 KiB.
+}
+
+message AssetPutCommitOp {
+  uint64 upload_handle = 1;
+  string expected_sha256 = 2; // Optional integrity check.
+}
+
+message AssetPutAbortOp {
+  uint64 upload_handle = 1;
+}
+
+message AssetGetRangeOp {
+  AssetKey key = 1;
+  int64 offset = 2;
+  int64 length = 3; // <= 0 means read from offset to EOF (streamed in <= 256 KiB AssetResponse frames).
+  int64 expected_revision = 4;
+}
+
+message AssetStatOp {
+  AssetKey key = 1;
+}
+
+message AssetDeleteOp {
+  AssetKey key = 1;
+  int64 expected_revision = 2;
+}
+
+message AssetRequest {
+  uint64 req_seq = 1;
+  uint64 mut_seq = 2;
+  oneof op {
+    AssetPutBeginOp put_begin = 10;
+    AssetPutChunkOp put_chunk = 11;
+    AssetPutCommitOp put_commit = 12;
+    AssetPutAbortOp put_abort = 13;
+    AssetGetRangeOp get_range = 14;
+    AssetStatOp stat = 15;
+    AssetDeleteOp delete_asset = 16;
+  }
+}
+
+message AssetResponse {
+  uint64 req_seq = 1;
+  uint64 mut_seq = 2;
+  int32 http_status = 3; // 200, 206, 404, 409, 413 (exceeds 1 GiB), 416 (invalid range), 429, 507 (quota).
+  string error_code = 4;
+  string message = 5;
+  uint64 upload_handle = 6;
+  int64 total_size = 7;
+  int64 revision = 8;
+  string sha256 = 9;
+  bytes data = 10; // <= 256 KiB per frame; multi-frame get_range streams multiple AssetResponse with same req_seq until eof=true.
+  bool eof = 11;
+}
+
+// ── Workspace Initialization, Cross-DB Auth Epoch Revocation & Crash Recovery RPCs (v4 §10.1 & §11.1) ──
+
+// InitializeWorkspace pre-seeds the 16 ags_perm_gates shards (plus id_sequences
+// and outbox_wakeup) for Workspace K under an authoritative Control-Plane
+// init_generation, or writes an irreversible 16-shard fs_deleted=true tombstone
+// when deleting a Workspace that was never activated. Ordinary user requests
+// (Admit/Check) and CoordinateAuthEpoch NEVER create missing shard rows.
+message InitializeWorkspaceRequest {
+  string change_id = 1;       // Idempotency key (e.g. "init:<fs_gen>:<init_gen>" or "tombstone:<change_id>").
+  string tenant_id = 2;
+  string fs_id = 3;
+  int64 fs_generation = 4;    // Must be >= 1.
+  int64 init_generation = 5;  // Monotonic Control-Plane initialization generation (>= 1).
+  bool tombstone_only = 6;    // True when deleting an uninitialized/initializing Workspace (irreversible fs_deleted=true).
+}
+
+message InitializeWorkspaceResponse {
+  uint64 meta_auth_epoch = 1; // Active meta_auth_epoch (>= 1) after pre-seed or tombstone.
+  bool fs_deleted = 2;        // True if Workspace is tombstoned (never cleared once true).
+  int64 init_generation = 3;  // Persisted max init_generation (>= request init_generation, or higher if superseded).
+}
+
+message CoordinateAuthEpochRequest {
+  string change_id = 1;     // Idempotency key for the revocation/policy mutation.
+  string tenant_id = 2;
+  string fs_id = 3;
+  int64 fs_generation = 4;
+  bool bump_data_epoch = 5; // Drive9 Server locks Data-Plane perm_gates shards 0..15 FOR UPDATE and increments data_auth_epoch.
+  bool mark_fs_deleted = 6; // Sets fs_deleted = true irreversibly (only for FS deletion / disable).
+  bool bump_meta_epoch = 7; // AGS locks MetaDB perm_gates shards 0..15 FOR UPDATE and increments meta_auth_epoch.
+}
+
+message CoordinateAuthEpochResponse {
+  uint64 data_auth_epoch = 1;
+  bool fs_deleted = 2;
+  uint64 meta_auth_epoch = 3;
+}
+
+message QueryOperationResultRequest {
+  string tenant_id = 1;
+  string fs_id = 2;
+  int64 fs_generation = 3;
+  string op_id = 4;
+}
+
+message QueryOperationResultResponse {
+  OperationOutcome outcome = 1;
+  repeated RefPublishStatus ref_statuses = 2;
+  string error_code = 3;
+}

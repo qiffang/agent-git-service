@@ -28,7 +28,8 @@ const (
 
 // Store provides access to bare git repositories on the local filesystem.
 type Store struct {
-	root string
+	root  string
+	bound *binding
 
 	repoLocks sync.Map // per-repo mutexes for write operations
 
@@ -96,11 +97,17 @@ func validateNameSegment(name string) error {
 
 // RepoRoot returns the filesystem root that contains bare repositories.
 func (s *Store) RepoRoot(ctx context.Context) (string, error) {
+	if s.bound != nil {
+		return "", ErrSession
+	}
 	return s.root, nil
 }
 
 // repoPath returns the filesystem path for a repository's bare .git directory.
 func (s *Store) repoPath(ctx context.Context, fullName string) (string, error) {
+	if s.bound != nil {
+		return "", ErrSession
+	}
 	if err := validateFullName(fullName); err != nil {
 		return "", err
 	}
@@ -114,6 +121,12 @@ func (s *Store) GetRepoPath(ctx context.Context, fullName string) (string, error
 
 // open opens an existing bare git repository.
 func (s *Store) open(ctx context.Context, fullName string) (*git.Repository, error) {
+	if b := s.bound; b != nil {
+		if err := b.check(ctx, fullName, false); err != nil {
+			return nil, err
+		}
+		return git.Open(b.storage(), nil)
+	}
 	dir, err := s.repoPath(ctx, fullName)
 	if err != nil {
 		return nil, err
