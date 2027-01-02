@@ -54,9 +54,9 @@ func pivot() error {
 
 // UID 0 here maps only to the non-root caller. Do not let exec of Git
 // reacquire namespace capabilities via its namespace-local root identity.
-func (s mountSpec) enterDisk(device *os.File, fileLimit uint64) error {
+func (s mountSpec) enterDisk(device *os.File, limits diskLimits) error {
 	ns, err := namespaceID("mnt")
-	if err != nil || fileLimit > diskLimit || ns == s.ParentMountNS || os.Geteuid() != 0 || os.Getegid() != 0 {
+	if err != nil || limits.FileBytes > diskLimit || ns == s.ParentMountNS || os.Geteuid() != 0 || os.Getegid() != 0 {
 		return unix.EPERM
 	}
 	st, err := device.Stat()
@@ -80,7 +80,7 @@ func (s mountSpec) enterDisk(device *os.File, fileLimit uint64) error {
 	if _, _, e := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_SECUREBITS, noRootLocked, 0, 0, 0, 0); e != 0 {
 		return e
 	}
-	if err = unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Cur: fileLimit, Max: fileLimit}); err != nil {
+	if err = limits.apply(); err != nil {
 		return err
 	}
 	var caps [2]unix.CapUserData
@@ -88,6 +88,23 @@ func (s mountSpec) enterDisk(device *os.File, fileLimit uint64) error {
 	_, _, e := syscall.AllThreadsSyscall(unix.SYS_CAPSET, uintptr(unsafe.Pointer(&hdr)), uintptr(unsafe.Pointer(&caps)), 0)
 	if e != 0 {
 		return e
+	}
+	return nil
+}
+
+func (s diskLimits) apply() error {
+	if s.MemoryBytes == 0 || s.Processes == 0 {
+		return unix.EINVAL
+	}
+	for _, r := range []struct {
+		resource int
+		limit    uint64
+	}{
+		{unix.RLIMIT_FSIZE, s.FileBytes}, {unix.RLIMIT_DATA, s.MemoryBytes}, {unix.RLIMIT_NPROC, s.Processes},
+	} {
+		if err := unix.Setrlimit(r.resource, &unix.Rlimit{Cur: r.limit, Max: r.limit}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

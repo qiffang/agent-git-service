@@ -36,7 +36,7 @@ func (op *Operation) pushHTTP(ctx context.Context, policy RepositoryPolicy, pool
 	}
 	var session *PushSession
 	var report bytes.Buffer
-	cgi := &cgiGroup{Group: group}
+	cgi := &cgiGroup{Group: group, limits: pool.LaunchLimits(limits.TmpBytes)}
 	err := pool.Run(ctx, op.start.Scope.TenantId, cgi, func(active context.Context) error {
 		stop := context.AfterFunc(active, func() { op.mux.cancel(active.Err()) })
 		defer stop()
@@ -65,7 +65,7 @@ func (op *Operation) pushHTTP(ctx context.Context, policy RepositoryPolicy, pool
 		return op.pipeCGI(active, cgi, push.Body, delivered, func(src io.Reader) error {
 			return bufferCGI(&report, src, pushReportBytes)
 		}, func(c context.Context, in, out *os.File) error {
-			return run(c, req, ep, l, native.LaunchLimits{TmpBytes: limits.TmpBytes, FileDescriptors: pool.Reservation().FileDescriptors}, in, out, push.trusted)
+			return run(c, req, ep, l, cgi.limits, in, out, push.trusted)
 		})
 	})
 	if err != nil {

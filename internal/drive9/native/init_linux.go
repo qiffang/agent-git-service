@@ -52,7 +52,7 @@ func RunInit() error {
 	}
 	var readyRecord []byte
 	if r.Disk {
-		if err = r.Mount.enterDisk(device, r.DiskFileLimit); err != nil {
+		if err = r.Mount.enterDisk(device, r.DiskLimits); err != nil {
 			return err
 		}
 		readyRecord = digest[:]

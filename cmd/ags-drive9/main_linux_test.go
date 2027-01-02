@@ -217,3 +217,37 @@ func TestDiskEnvironment(t *testing.T) {
 		t.Fatal("ambiguous runtime")
 	}
 }
+
+func TestDiskCleanScratch(t *testing.T) {
+	dir, other := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(dir+"/ags-orphan/objects/pack", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, dir+"/ags-link"); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{dir + "/keep", other + "/keep", dir + "/ags-orphan/objects/pack/test"} {
+		if err := os.WriteFile(file, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		parent, err := os.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = cleanScratch(parent); err != nil {
+			t.Fatal(err)
+		}
+		parent.Close()
+		if err = cleanScratch(parent); err == nil {
+			t.Fatal("closed parent accepted")
+		}
+	}
+	for _, root := range []string{dir, other} {
+		entries, err := os.ReadDir(root)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "keep" {
+			t.Fatal(entries, err)
+		}
+	}
+}

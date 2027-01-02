@@ -31,6 +31,21 @@ type diskRepo struct {
 	existing  map[string]bool
 }
 
+func (d *diskRepo) snapshot(req CGI) error {
+	// Protocol v2 upload discovery advertises capabilities only.
+	if req.Discovery && !req.Receive && strings.Contains(":"+req.Protocol+":", ":version=2:") {
+		if err := d.root.Mkdir("refs", 0700); err != nil {
+			return err
+		}
+		info, err := d.remote.Lstat("HEAD")
+		if err != nil {
+			return err
+		}
+		return d.stageFile("HEAD", info)
+	}
+	return d.stage("")
+}
+
 func (d *diskRepo) stage(dir string) error {
 	return d.remote.VisitDir(dir, func(info os.FileInfo) error {
 		name := path.Join(dir, info.Name())
@@ -51,27 +66,35 @@ func (d *diskRepo) stage(dir string) error {
 			}
 			return d.stage(name)
 		}
-		if !info.Mode().IsRegular() || info.Size() > d.remaining {
-			return syscall.EFBIG
-		}
-		d.remaining -= info.Size()
-		src, err := d.remote.Open(name)
-		if err != nil {
-			return err
-		}
-		dst, err := d.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			return errors.Join(err, src.Close())
-		}
-		if dir == "objects/pack" {
-			d.existing[info.Name()] = true
-		}
-		return copyFile(dst, src, info.Size())
+		return d.stageFile(name, info)
 	})
 }
 
+func (d *diskRepo) stageFile(name string, info os.FileInfo) error {
+	if !info.Mode().IsRegular() {
+		return syscall.EINVAL
+	}
+	if info.Size() > d.remaining {
+		return ErrSnapshotTooLarge
+	}
+	d.remaining -= info.Size()
+	src, err := d.remote.Open(name)
+	if err != nil {
+		return err
+	}
+	dst, err := d.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return errors.Join(err, src.Close())
+	}
+	if path.Dir(name) == "objects/pack" {
+		d.existing[info.Name()] = true
+	}
+	return copyFile(dst, src, info.Size())
+}
+
 func copyFile(dst io.WriteCloser, src io.ReadCloser, size int64) error {
-	n, err := io.Copy(dst, io.LimitReader(src, size+1))
+	// Hide os.File.ReadFrom so the copy uses a full Drive9 frame.
+	n, err := io.CopyBuffer(struct{ io.Writer }{dst}, io.LimitReader(src, size+1), make([]byte, min(size+1, 256<<10)))
 	if n != size {
 		err = errors.Join(err, io.ErrUnexpectedEOF)
 	}
@@ -175,13 +198,19 @@ func (j httpJob) runDisk(ctx context.Context, dir string, limits LaunchLimits, i
 	}
 	defer root.Close()
 	d := diskRepo{remote: remote, root: root, remaining: diskLimit, existing: map[string]bool{}}
-	if err = d.stage(""); err != nil {
+	if err = d.snapshot(j.request); err != nil {
+		if err == ErrSnapshotTooLarge {
+			return err
+		}
 		return atStage("disk.snapshot", err)
+	}
+	if limits.SnapshotReady != nil {
+		close(limits.SnapshotReady)
 	}
 	if err = root.MkdirAll("objects/pack", 0700); err != nil {
 		return err
 	}
-	if err = root.WriteFile("config", []byte("[core]\n bare = true\n[receive]\n unpackLimit = 1\n[pack]\n writeReverseIndex = false\n"), 0600); err != nil {
+	if err = root.WriteFile("config", []byte("[core]\n bare = true\n bigFileThreshold = 16m\n[receive]\n unpackLimit = 1\n[pack]\n writeReverseIndex = false\n"), 0600); err != nil {
 		return err
 	}
 	device, err := root.Open(".")
@@ -189,7 +218,7 @@ func (j httpJob) runDisk(ctx context.Context, dir string, limits LaunchLimits, i
 		return err
 	}
 	j.install = d.install
-	j.diskFileLimit = d.fileLimit(j.gate != nil)
+	j.limits = diskLimits{d.fileLimit(j.gate != nil), limits.MemoryBytes, limits.Processes}
 	return j.run(ctx, device, in, out, func(run context.Context) *exec.Cmd {
 		cmd := exec.CommandContext(run, "/usr/local/bin/ags-init", strconv.FormatUint(limits.FileDescriptors, 10))
 		cmd.SysProcAttr = &syscall.SysProcAttr{

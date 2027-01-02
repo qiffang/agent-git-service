@@ -25,7 +25,7 @@ func (readGroup) ClosePipes() error           { return nil }
 func (g readGroup) Verify() error             { return g.verify }
 
 func TestNativeReadHTTP(t *testing.T) {
-	for _, name := range []string{"frozen", "discovery", "upload", "writable", "receive", "overflow", "declared", "stalled", "bad CGI", "exit", "cleanup", "invalid-header", "denied", "nil-binding", "close-error"} {
+	for _, name := range []string{"frozen", "oversized snapshot", "discovery", "upload", "writable", "receive", "overflow", "declared", "stalled", "bad CGI", "exit", "cleanup", "invalid-header", "denied", "nil-binding", "close-error"} {
 		t.Run(name, func(t *testing.T) {
 			st := discovery()
 			st.Limits = &pb.SessionLimits{MaxPushBytes: 128}
@@ -94,8 +94,15 @@ func TestNativeReadHTTP(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()
 			called := false
-			err := op.readHTTP(ctx, testNativePool(), group, ReadLimits{UID: 1001, GID: 1002, IDBytes: 8192, TmpBytes: 1 << 20, BodyBytes: 4}, open, func(_ context.Context, req native.CGI, ep *filepipe.Endpoint, l adapter.Launch, lim native.LaunchLimits, in, out *os.File) error {
+			pool := testNativePool()
+			if name == "oversized snapshot" {
+				pool = diskHTTPPool(t)
+			}
+			err := op.readHTTP(ctx, pool, group, ReadLimits{UID: 1001, GID: 1002, IDBytes: 8192, TmpBytes: 1 << 20, BodyBytes: 4}, open, func(_ context.Context, req native.CGI, ep *filepipe.Endpoint, l adapter.Launch, lim native.LaunchLimits, in, out *os.File) error {
 				called = true
+				if name == "oversized snapshot" {
+					return native.ErrSnapshotTooLarge
+				}
 				data, e := io.ReadAll(in)
 				if e != nil || string(data) != want || req.Length != int64(len(want)) || req.Discovery != (want == "") || req.Receive != req.Discovery || ep == nil || l.Writable != 0 || lim.TmpBytes != 1<<20 || lim.FileDescriptors != 128 {
 					t.Error("invalid launch", req, string(data), e)
@@ -111,6 +118,12 @@ func TestNativeReadHTTP(t *testing.T) {
 				}
 				return nil
 			})
+			if name == "oversized snapshot" {
+				if err != nil || !called || closed != 1 || w.next(t).GetHttpResponseHead().GetStatusCode() != 413 || !op.res.complete() {
+					t.Fatal(err, called, closed)
+				}
+				return
+			}
 			if name == "frozen" {
 				if err != nil || called || w.next(t).GetHttpResponseHead().GetStatusCode() != 403 || !op.res.complete() {
 					t.Fatal(err, called)
@@ -418,4 +431,13 @@ func TestSmartHTTPStartupLimits(t *testing.T) {
 	if !limits.fits(slot, false) || limits.SupportsSmartHTTP(slot) {
 		t.Fatal("read-only budget")
 	}
+}
+
+func diskHTTPPool(t *testing.T) *native.Pool {
+	slot := testNativePool().Reservation()
+	pool, err := native.NewDiskPool(slot, slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pool
 }

@@ -1,8 +1,10 @@
 package native
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -12,11 +14,14 @@ import (
 	"time"
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
+	"github.com/ngaut/agent-git-service/internal/drive9/filepipe"
 	"github.com/ngaut/agent-git-service/internal/drive9/repofs"
+	"golang.org/x/sys/unix"
 )
 
 type diskFiles struct {
 	headSize int64
+	listed   bool
 	renamed  []string
 	failSync bool
 }
@@ -24,7 +29,10 @@ type diskFiles struct {
 func (f *diskFiles) Call(_ context.Context, r *pb.FsRequest) (*pb.FsResponse, error) {
 	res := &pb.FsResponse{}
 	switch {
+	case r.GetStat() != nil && r.GetStat().RelPath == "HEAD" && !r.GetStat().FollowSymlinks:
+		res.Attr = &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_FILE, Size: f.headSize}
 	case r.GetReadDir() != nil:
+		f.listed = true
 		a := &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_FILE, Size: f.headSize}
 		res.Entries = []*pb.DirEntry{{Name: "config", Attr: a}, {Name: "HEAD", Attr: a}}
 	case r.GetOpen() != nil:
@@ -54,7 +62,7 @@ func TestDiskSnapshotAndWriteback(t *testing.T) {
 		fail   bool
 		want   error
 	}{
-		{"exact", 10, false, nil}, {"snapshot overflow", 3, false, syscall.EFBIG}, {"pack overflow", 6, false, syscall.EFBIG},
+		{"exact", 10, false, nil}, {"snapshot overflow", 3, false, ErrSnapshotTooLarge}, {"pack overflow", 6, false, syscall.EFBIG},
 		{"index overflow", 9, false, syscall.EFBIG}, {"sync failed", 10, true, syscall.EIO},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,8 +124,17 @@ func TestDiskPushLimit(t *testing.T) {
 	if limit != 4096 || d.fileLimit(false) != diskLimit {
 		t.Fatal(limit)
 	}
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: limit, Max: limit}); err != nil {
+	if (diskLimits{}).apply() != unix.EINVAL {
+		t.Fatal("missing limits")
+	}
+	if err := (diskLimits{limit, 192 << 20, 64}).apply(); err != nil {
 		t.Fatal(err)
+	}
+	for resource, want := range map[int]uint64{unix.RLIMIT_FSIZE: limit, unix.RLIMIT_DATA: 192 << 20, unix.RLIMIT_NPROC: 64} {
+		var got unix.Rlimit
+		if err := unix.Getrlimit(resource, &got); err != nil || got.Cur != want || got.Max != want {
+			t.Fatal(resource, got, err)
+		}
 	}
 	dir := t.TempDir()
 	for _, ext := range []string{".pack", ".idx"} {
@@ -172,5 +189,84 @@ func TestDiskCleanupBeforeReadmission(t *testing.T) {
 	}
 	if err = p.Run(t.Context(), "b", &group{}, success); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDiskDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		req      CGI
+		headOnly bool
+	}{
+		{CGI{Discovery: true, Protocol: "version=2"}, true},
+		{CGI{Discovery: true, Protocol: "x:version=2:y"}, true},
+		{CGI{Discovery: true, Protocol: "version=20"}, false},
+		{CGI{Discovery: true, Protocol: "version=1"}, false},
+		{CGI{Discovery: true, Receive: true, Protocol: "version=2"}, false},
+		{CGI{Length: 4, Protocol: "version=2"}, false},
+	} {
+		files := &diskFiles{headSize: 4}
+		remote, err := repofs.New(t.Context(), files, 4096, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, err := os.OpenRoot(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := diskRepo{remote: remote, root: root, remaining: 4}
+		if err := d.snapshot(tc.req); err != nil || files.listed == tc.headOnly || d.remaining != 0 {
+			t.Fatal(tc, files.listed, err)
+		}
+		if head, err := root.ReadFile("HEAD"); err != nil || string(head) != "head" {
+			t.Fatal(err)
+		}
+		if tc.headOnly {
+			if info, err := root.Stat("refs"); err != nil || !info.IsDir() {
+				t.Fatal(err)
+			}
+		}
+		root.Close()
+	}
+}
+
+type frameReader struct {
+	r     io.Reader
+	reads int
+}
+
+func (f *frameReader) Read(p []byte) (int, error) { f.reads++; return f.r.Read(p) }
+func TestDiskCopyFrames(t *testing.T) {
+	const size = 2*(256<<10) + 1
+	for _, n := range []int{size, size - 1, size + 1, 0} {
+		src := &frameReader{r: bytes.NewReader(make([]byte, n))}
+		dst, err := os.CreateTemp(t.TempDir(), "copy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = copyFile(dst, io.NopCloser(src), size)
+		if n == size && (err != nil || src.reads != 4) {
+			t.Fatal(err, src.reads)
+		}
+		if n != size && !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDiskOversizeBeforeIO(t *testing.T) {
+	ep, ticket, err := filepipe.New(&diskFiles{headSize: diskLimit + 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := httpJob{files: ep, request: CGI{Discovery: true}}
+	job.launch.Ticket, job.launch.Frame = ticket, 4096
+	ready := make(chan struct{})
+	if err := job.runDisk(t.Context(), t.TempDir(), LaunchLimits{SnapshotReady: ready}, nil, nil); err != ErrSnapshotTooLarge {
+		t.Fatal(err)
+	}
+	select {
+	case <-ready:
+		t.Fatal("oversized snapshot started CGI input")
+	default:
 	}
 }

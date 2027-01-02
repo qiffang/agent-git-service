@@ -43,7 +43,7 @@ func preflight(ctx context.Context, c config, parent *os.File, pool *native.Pool
 		defer r.Close()
 		defer out.Close()
 		launch := adapter.Launch{UID: c.limits.UID, GID: c.limits.GID, Ticket: ticket, Frame: 4096, IDBytes: c.limits.IDBytes}
-		limits := native.LaunchLimits{TmpBytes: c.limits.TmpBytes, FileDescriptors: c.slot.FileDescriptors}
+		limits := pool.LaunchLimits(c.limits.TmpBytes)
 		done := make(chan error, 1)
 		go func() { done <- group.RunRead(run, native.CGI{Discovery: true}, ep, launch, limits, in, out) }()
 		stop := context.AfterFunc(run, func() { r.Close() })

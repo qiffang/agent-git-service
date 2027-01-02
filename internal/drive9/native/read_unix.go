@@ -18,7 +18,7 @@ import (
 )
 
 type httpJob struct {
-	diskFileLimit     uint64
+	limits            diskLimits
 	install           func(context.Context) error
 	watch             *connectionWatch
 	startCmd          func(*exec.Cmd) error
@@ -41,7 +41,7 @@ func (j httpJob) record() ([]byte, error) {
 	if j.files == nil || !j.request.Valid() || j.mount.TmpBytes == 0 || j.mount.TmpBytes > 1<<63-1 {
 		return nil, syscall.EINVAL
 	}
-	r := initRecord{Disk: j.install != nil, DiskFileLimit: j.diskFileLimit, Version: 1, ParentPID: j.pid, ParentIPC: j.ipc, ParentNet: j.network, Mount: j.mount, Length: j.request.Length, ProtocolLength: uint16(len(j.request.Protocol))}
+	r := initRecord{Disk: j.install != nil, DiskLimits: j.limits, Version: 1, ParentPID: j.pid, ParentIPC: j.ipc, ParentNet: j.network, Mount: j.mount, Length: j.request.Length, ProtocolLength: uint16(len(j.request.Protocol))}
 	r.Mount.UID, r.Mount.GID = j.launch.UID, j.launch.GID
 	switch {
 	case push:

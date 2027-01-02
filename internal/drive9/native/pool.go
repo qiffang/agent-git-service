@@ -9,10 +9,11 @@ import (
 )
 
 var (
-	ErrTenantBusy  = errors.New("tenant execution limit")
-	ErrUnavailable = errors.New("native execution capacity exhausted")
-	ErrUnresolved  = errors.New("operation still pending after cancellation")
-	ErrResidual    = errors.New("native execution cleanup unconfirmed")
+	ErrSnapshotTooLarge = errors.New("repository snapshot exceeds disk limit")
+	ErrTenantBusy       = errors.New("tenant execution limit")
+	ErrUnavailable      = errors.New("native execution capacity exhausted")
+	ErrUnresolved       = errors.New("operation still pending after cancellation")
+	ErrResidual         = errors.New("native execution cleanup unconfirmed")
 )
 
 // Resources describes a pod budget or a worst-case reservation for one
@@ -24,6 +25,18 @@ type Resources struct {
 // LaunchLimits are supplied by the supervisor, never by Git clients.
 type LaunchLimits struct {
 	TmpBytes, FileDescriptors uint64
+	MemoryBytes, Processes    uint64
+	// Disk mode delays CGI pipe I/O until the repository fits on disk.
+	SnapshotReady chan struct{}
+}
+
+func (p *Pool) LaunchLimits(tmp uint64) LaunchLimits {
+	l := LaunchLimits{TmpBytes: tmp, FileDescriptors: p.perSlot.FileDescriptors}
+	if p.disk {
+		l.MemoryBytes, l.Processes = p.perSlot.MemoryBytes, p.perSlot.Processes
+		l.SnapshotReady = make(chan struct{})
+	}
+	return l
 }
 
 type Pool struct {
@@ -97,6 +110,10 @@ func (p *Pool) acquire(ctx context.Context, tenant string) error {
 	defer timeout.Stop()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	tenantLimit, queueLimit := 2, 32
+	if p.disk {
+		tenantLimit, queueLimit = 16, 64
+	}
 	queued := false
 	defer func() {
 		if queued {
@@ -124,10 +141,10 @@ func (p *Pool) acquire(ctx context.Context, tenant string) error {
 			return nil
 		}
 		if !queued {
-			if !p.disk && p.queuedByTenant[tenant] >= 2 {
+			if p.queuedByTenant[tenant] >= tenantLimit {
 				return ErrTenantBusy
 			}
-			if p.waiting >= 32 && !p.disk || p.waiting >= 64 {
+			if p.waiting >= queueLimit {
 				return ErrUnavailable
 			}
 			queued = true

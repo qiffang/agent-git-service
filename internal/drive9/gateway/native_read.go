@@ -70,7 +70,7 @@ func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group nati
 	if route.Receive && !route.Discovery || op.start.PushIntent != nil || op.start.HttpRequest.ContentLength > limits.BodyBytes {
 		return ErrProtocol
 	}
-	cgi := &cgiGroup{Group: group}
+	cgi := &cgiGroup{Group: group, limits: pool.LaunchLimits(limits.TmpBytes)}
 	err = pool.Run(ctx, op.start.Scope.TenantId, cgi, func(active context.Context) error {
 		stop := context.AfterFunc(active, func() { op.mux.cancel(active.Err()) })
 		defer stop()
@@ -112,7 +112,7 @@ func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group nati
 			}
 		}
 		return op.pipeCGI(active, cgi, &body, nil, op.ForwardCGI, func(c context.Context, in, out *os.File) error {
-			return run(c, req, ep, l, native.LaunchLimits{TmpBytes: limits.TmpBytes, FileDescriptors: pool.Reservation().FileDescriptors}, in, out)
+			return run(c, req, ep, l, cgi.limits, in, out)
 		})
 	})
 	if err != nil {
@@ -127,6 +127,7 @@ func (op *Operation) readHTTP(ctx context.Context, pool *native.Pool, group nati
 // The operation owns pipe allocation. Pool calls Verify only after it and
 // both I/O goroutines have joined, including on partial setup or cancellation.
 type cgiGroup struct {
+	limits  native.LaunchLimits
 	refusal bindFailure
 	native.Group
 	pipes    []*os.File
@@ -170,6 +171,34 @@ func (op *Operation) pipeCGI(ctx context.Context, group *cgiGroup, body io.Reade
 	defer stop()
 	sent, exited := make(chan error, 1), make(chan error, 1)
 	go func() {
+		err := run(active, in, out)
+		in.Close()
+		out.Close()
+		if err != nil {
+			if err != native.ErrSnapshotTooLarge {
+				cancel()
+				op.mux.cancel(err)
+			}
+			exited <- err
+		}
+		close(exited)
+	}()
+	// Snapshot rejection must precede any pipe I/O. Otherwise EOF or a
+	// broken pipe cancels the session before we can respond after cleanup.
+	if ready := group.limits.SnapshotReady; ready != nil {
+		select {
+		case <-ready:
+		case e := <-exited:
+			if e == native.ErrSnapshotTooLarge {
+				group.refusal.status = 413
+				return nil
+			}
+			if e != nil {
+				return e
+			}
+		}
+	}
+	go func() {
 		_, err := io.Copy(w, body)
 		err = errors.Join(err, w.Close())
 		if err != nil {
@@ -180,16 +209,6 @@ func (op *Operation) pipeCGI(ctx context.Context, group *cgiGroup, body io.Reade
 			close(delivered)
 		}
 		sent <- err
-	}()
-	go func() {
-		err := run(active, in, out)
-		in.Close()
-		out.Close()
-		if err != nil {
-			cancel()
-			op.mux.cancel(err)
-		}
-		exited <- err
 	}()
 	err = consume(r)
 	if err != nil {

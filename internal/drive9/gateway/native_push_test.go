@@ -30,14 +30,19 @@ func TestNativePushHTTP(t *testing.T) {
 	old, next, ref := strings.Repeat("1", 40), strings.Repeat("0", 40), "refs/heads/topic"
 	line := old + " " + next + " " + ref
 	body := packet(line+"\x00report-status-v2 delete-refs") + "0000"
-	for _, name := range []string{"busy", "busy cleanup", "stream", "empty EOF", "chunked", "cancel stream", "cancel chunked", "too large", "policy denied", "policy unknown", "denied", "no hook", "unconfirmed", "conflict", "exit", "cleanup", "oversize report", "incomplete"} {
+	for _, name := range []string{"oversized snapshot", "snapshot cleanup", "busy", "busy cleanup", "stream", "empty EOF", "chunked", "cancel stream", "cancel chunked", "too large", "policy denied", "policy unknown", "denied", "no hook", "unconfirmed", "conflict", "exit", "cleanup", "oversize report", "incomplete"} {
 		t.Run(name, func(t *testing.T) {
+			oversized := name == "oversized snapshot" || name == "snapshot cleanup"
+			pool := testNativePool()
+			if oversized {
+				pool = diskHTTPPool(t)
+			}
 			localDenial := name == "policy denied" || name == "policy unknown"
 			cancelBody := name == "cancel stream" || name == "cancel chunked"
 			chunked := name == "chunked" || name == "cancel chunked"
 			inputRead := make(chan struct{})
 			group := readGroup{}
-			if name == "cleanup" || name == "busy cleanup" {
+			if name == "cleanup" || name == "busy cleanup" || name == "snapshot cleanup" {
 				group.verify = io.ErrClosedPipe
 			}
 			limits := ReadLimits{UID: 1000, GID: 1000, IDBytes: 4096, TmpBytes: 1 << 20, BodyBytes: 1}
@@ -52,6 +57,9 @@ func TestNativePushHTTP(t *testing.T) {
 				if name == "too large" || !q.Receive || q.Discovery || l.Writable != 1 || lim.FileDescriptors != 128 {
 					t.Error("invalid launch")
 					return ErrProtocol
+				}
+				if oversized {
+					return native.ErrSnapshotTooLarge
 				}
 				hook := packet("version=1") + "0000" + packet(line) + "0000"
 				if cancelBody {
@@ -96,7 +104,7 @@ func TestNativePushHTTP(t *testing.T) {
 				if localDenial {
 					p = denyUpdates{policy{"repo"}}
 				}
-				return op.pushHTTP(ctx, p, testNativePool(), group, limits, runner)
+				return op.pushHTTP(ctx, p, pool, group, limits, runner)
 			})
 			st.HttpRequest.Path = "/space/repo.git/git-receive-pack"
 			st.HttpRequest.Headers = map[string]*pb.HeaderValues{"Content-Type": {Values: []string{"application/x-git-receive-pack-request"}}}
@@ -113,7 +121,7 @@ func TestNativePushHTTP(t *testing.T) {
 				st.Limits.MaxPushBytes = int64(len(body) - 1)
 			}
 			st.PushIntent = &pb.FrozenPushIntent{ReportStatusV2: true, Refs: []*pb.ExpectedRefIntent{{RefName: ref, OldOid: old, NewOid: next}}}
-			w.body(body, !cancelBody && name != "incomplete" && name != "empty EOF")
+			w.body(body, !oversized && !cancelBody && name != "incomplete" && name != "empty EOF")
 			done := run(s, w)
 			if name == "too large" {
 				if <-done == nil {
@@ -139,6 +147,17 @@ func TestNativePushHTTP(t *testing.T) {
 				return
 			}
 			w.bindReply(t, 1)
+			if oversized {
+				err := <-done
+				if name == "snapshot cleanup" {
+					if err == nil || len(w.out) != 0 {
+						t.Fatal("cleanup failure", err)
+					}
+				} else if err != nil || w.next(t).GetHttpResponseHead().GetStatusCode() != 413 || !w.next(t).GetHttpResponseChunk().GetEof() || !w.next(t).GetFinish().GetCompleted() {
+					t.Fatal("snapshot rejection", err)
+				}
+				return
+			}
 			if name == "empty EOF" {
 				w.body("", true)
 			}

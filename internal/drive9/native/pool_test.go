@@ -312,3 +312,48 @@ func TestDiskAdmission(t *testing.T) {
 		}
 	}
 }
+
+func TestDiskTenantQueue(t *testing.T) {
+	p, err := NewDiskPool(Resources{8, 8, 8, 8}, Resources{1, 1, 1, 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if err := p.acquire(t.Context(), "a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	results := make(chan error, 16)
+	for range 16 {
+		go func() { results <- p.acquire(ctx, "a") }()
+	}
+	for {
+		p.mu.Lock()
+		full := p.queuedByTenant["a"] == 16
+		p.mu.Unlock()
+		if full {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("queue did not fill")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := p.acquire(ctx, "a"); err != ErrTenantBusy {
+		t.Fatal(err)
+	}
+	if err := p.acquire(ctx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	for range 16 {
+		if err := <-results; err != context.Canceled {
+			t.Fatal(err)
+		}
+	}
+	if p.waiting != 0 || len(p.queuedByTenant) != 0 {
+		t.Fatal("queue leaked")
+	}
+}

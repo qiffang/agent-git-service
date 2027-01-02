@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -50,6 +51,23 @@ func logRuntimeFailure(stage string, err error) {
 	slog.Error("AGS runtime check failed", "stage", stage, "reason", reason)
 }
 
+// The scratch volume belongs to one AGS process and survives container restarts.
+func cleanScratch(parent *os.File) error {
+	names, err := parent.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	dir := fmt.Sprintf("/proc/self/fd/%d", parent.Fd())
+	for _, name := range names {
+		if strings.HasPrefix(name, "ags-") {
+			if err := os.RemoveAll(dir + "/" + name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func run(ctx context.Context) int {
 	c, ok := environment()
 	if !ok || len(os.Args) != 1 {
@@ -66,13 +84,15 @@ func run(ctx context.Context) int {
 		return 1
 	}
 	parent := os.NewFile(uintptr(fd), c.parent)
-	if !c.disk {
-		if err := native.CheckCgroupParent(parent); err != nil {
-			logRuntimeFailure("cgroup.parent", err)
-			parent.Close()
-			store.Close()
-			return 1
-		}
+	stage, check := "cgroup.parent", native.CheckCgroupParent
+	if c.disk {
+		stage, check = "disk.cleanup", cleanScratch
+	}
+	if err := check(parent); err != nil {
+		logRuntimeFailure(stage, err)
+		parent.Close()
+		store.Close()
+		return 1
 	}
 	pool, ep, err := endpoints(c, store, parent)
 	if err != nil {
