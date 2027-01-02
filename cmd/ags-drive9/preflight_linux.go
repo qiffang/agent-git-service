@@ -26,7 +26,7 @@ func preflight(ctx context.Context, c config, parent *os.File, pool *native.Pool
 		return err
 	}
 	return pool.Run(ctx, "startup", group, func(run context.Context) error {
-		files := new(emptyRepo)
+		files := &emptyRepo{disk: c.disk}
 		ep, ticket, err := filepipe.New(files)
 		if err != nil {
 			return err
@@ -69,6 +69,7 @@ func validAdvertisement(raw []byte) bool {
 
 // Only HEAD and empty objects/refs directories exist. Never forward calls.
 type emptyRepo struct {
+	disk bool
 	next atomic.Uint64
 	read atomic.Bool
 }
@@ -97,7 +98,7 @@ func (f *emptyRepo) Call(_ context.Context, q *pb.FsRequest) (*pb.FsResponse, er
 			f.read.Store(true)
 		}
 		return &pb.FsResponse{Data: []byte(head[start:end]), Eof: end == int64(len(head))}, nil
-	case q.GetReadDir() != nil && q.GetReadDir().RelPath == "":
+	case f.disk && q.GetReadDir() != nil && q.GetReadDir().RelPath == "":
 		dir := &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_DIR, Mode: 0700}
 		return &pb.FsResponse{Entries: []*pb.DirEntry{{Name: "HEAD", Attr: attr}, {Name: "objects", Attr: dir}, {Name: "refs", Attr: dir}}}, nil
 	case q.GetClose() != nil || q.GetFlush() != nil || q.GetReadDir() != nil:
