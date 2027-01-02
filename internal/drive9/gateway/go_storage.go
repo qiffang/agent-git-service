@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"context"
+	"io"
 	"os"
 	"strings"
 
@@ -21,13 +23,20 @@ type pagedFS interface {
 
 type packFS struct {
 	pagedFS
+	ctx            context.Context
 	indexBytesLeft int64
+	packBytesLeft  int64
+	inflatedLeft   int64
+	checked        map[string]bool
 }
 
-func goStorage(fs pagedFS) *filesystem.Storage {
+func goStorage(ctx context.Context, fs pagedFS) *filesystem.Storage {
 	// Zero disables lazy reads. Use the smallest positive threshold so
 	// uploadObjects checks the loose header before decoding the payload.
-	return filesystem.NewStorageWithOptions(&packFS{fs, maxIndexBytes}, cache.NewObjectLRUDefault(),
+	return filesystem.NewStorageWithOptions(&packFS{
+		pagedFS: fs, ctx: ctx, indexBytesLeft: maxIndexBytes,
+		packBytesLeft: 64 << 20, inflatedLeft: 64 << 20, checked: make(map[string]bool),
+	}, cache.NewObjectLRUDefault(),
 		filesystem.Options{LargeObjectThreshold: 1})
 }
 
@@ -49,22 +58,38 @@ func (f *packFS) ReadDir(name string) ([]os.FileInfo, error) {
 }
 
 func (f *packFS) Open(name string) (billy.File, error) {
-	if !strings.HasSuffix(name, ".idx") {
+	pack := strings.HasSuffix(name, ".pack")
+	if !strings.HasPrefix(name, "objects/pack/") || (!pack && !strings.HasSuffix(name, ".idx")) || f.checked[name] {
 		return f.pagedFS.Open(name)
 	}
 	info, err := f.Stat(name)
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() < 0 || info.Size() > f.indexBytesLeft {
+	left := &f.indexBytesLeft
+	if pack {
+		left = &f.packBytesLeft
+	}
+	if info.Size() < 0 || info.Size() > *left {
 		return nil, ErrProtocol
 	}
-	f.indexBytesLeft -= info.Size()
+	*left -= info.Size()
 	file, err := f.pagedFS.Open(name)
 	if err != nil {
 		return nil, err
 	}
-	return indexFile{file, info}, nil
+	if !pack {
+		return indexFile{file, info}, nil
+	}
+	// go-git inflates delta instructions while resolving sizes, before
+	// returning even a lazy object. Check each immutable pack once per
+	// request, without changing the file offset used by go-git.
+	if err := scanPack(f.ctx, io.NewSectionReader(file, 0, info.Size()), info.Size(), &f.inflatedLeft); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	f.checked[name] = true
+	return file, nil
 }
 
 // go-git's idx decoder checks the fanout against the file length before

@@ -85,7 +85,7 @@ func (op *Operation) goRead(ctx context.Context, route SmartRequest, open ReadBi
 	if r == nil || r.fs == nil || r.writable {
 		return ErrProtocol
 	}
-	store := goStorage(r.fs)
+	store := goStorage(ctx, r.fs)
 	ad := packp.NewAdvRefs()
 	if err = advertiseRefs(ctx, r, store, ad); err != nil {
 		return err

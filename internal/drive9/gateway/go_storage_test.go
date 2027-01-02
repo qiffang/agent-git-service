@@ -68,7 +68,7 @@ func TestUploadLargeLooseHeader(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	store := goStorage(fs)
+	store := goStorage(t.Context(), fs)
 	item, err := store.EncodedObject(plumbing.AnyObject, h)
 	if err != nil {
 		t.Fatal(err)
@@ -109,7 +109,7 @@ func TestUploadPackIndexLimits(t *testing.T) {
 		if _, err := packfile.NewEncoder(&buf, src, false).Encode([]plumbing.Hash{id}, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err := packfile.UpdateObjectStorage(goStorage(fs), &buf); err != nil {
+		if err := packfile.UpdateObjectStorage(goStorage(t.Context(), fs), &buf); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -126,7 +126,7 @@ func TestUploadPackIndexLimits(t *testing.T) {
 		}
 	}
 	read := func(limit int64) error {
-		store := goStorage(fs)
+		store := goStorage(t.Context(), fs)
 		store.Filesystem().(*packFS).indexBytesLeft = limit
 		_, err := packfile.NewEncoder(io.Discard, store, false).Encode(ids, 0)
 		return err
@@ -158,5 +158,53 @@ func TestUploadPackIndexLimits(t *testing.T) {
 	}
 	if err := read(maxIndexBytes); !errors.Is(err, idxfile.ErrMalformedIdxFile) || !strings.Contains(err.Error(), "file size") {
 		t.Fatal("fanout", err)
+	}
+}
+
+func TestStoredDeltaBudget(t *testing.T) {
+	src, ids := similarBlobs(t)
+	for _, ref := range []bool{false, true} {
+		var buf bytes.Buffer
+		if _, err := packfile.NewEncoder(&buf, src, ref).Encode(ids, 10); err != nil {
+			t.Fatal(err)
+		}
+		s := packfile.NewScanner(bytes.NewReader(buf.Bytes()))
+		base, err := s.NextObjectHeader()
+		if err != nil || base.Type != plumbing.BlobObject {
+			t.Fatal("base", err)
+		}
+		if _, _, err := s.NextObject(io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		delta, err := s.NextObjectHeader()
+		if err != nil || !delta.Type.IsDelta() {
+			t.Fatal("expected delta", err)
+		}
+		fs := &testPackFS{Filesystem: memfs.New(), repeat: 1}
+		size := int64(buf.Len())
+		if err := packfile.UpdateObjectStorage(goStorage(t.Context(), fs), &buf); err != nil {
+			t.Fatal(err)
+		}
+		read := func(compressed, expanded int64) error {
+			store := goStorage(t.Context(), fs)
+			f := store.Filesystem().(*packFS)
+			f.packBytesLeft = compressed
+			f.inflatedLeft = expanded
+			_, err := packfile.NewEncoder(io.Discard, store, false).Encode(ids, 0)
+			return err
+		}
+		total := 2*base.Length + delta.Length
+		if err := read(size, total); err != nil {
+			t.Fatal("exact including repeat opens", err)
+		}
+		if err := read(size-1, total); !errors.Is(err, ErrProtocol) {
+			t.Fatal("compressed", err)
+		}
+		if err := read(size, base.Length+delta.Length-1); !errors.Is(err, ErrProtocol) {
+			t.Fatal("delta instructions", err)
+		}
+		if err := read(size, total-1); !errors.Is(err, ErrProtocol) {
+			t.Fatal("delta target", err)
+		}
 	}
 }

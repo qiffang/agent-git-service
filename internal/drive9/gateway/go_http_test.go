@@ -18,7 +18,8 @@ import (
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 )
 
-func TestCheckPortablePack(t *testing.T) {
+func similarBlobs(t *testing.T) (*memory.Storage, []plumbing.Hash) {
+	t.Helper()
 	s := memory.NewStorage()
 	var ids []plumbing.Hash
 	for _, c := range []byte{'a', 'b'} {
@@ -42,6 +43,11 @@ func TestCheckPortablePack(t *testing.T) {
 		}
 		ids = append(ids, h)
 	}
+	return s, ids
+}
+
+func TestCheckPortablePack(t *testing.T) {
+	s, ids := similarBlobs(t)
 	for _, window := range []uint{0, 10} {
 		var buf bytes.Buffer
 		if _, err := packfile.NewEncoder(&buf, s, false).Encode(ids, window); err != nil {

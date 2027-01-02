@@ -897,8 +897,10 @@ entries and upload history to 4096 visited tips and commits. Go mode caps
 incoming packs and their expanded data at 64 MiB each and limits outgoing
 object selection to 64 MiB of decoded data. Packed lookups allow up to
 512 pack directory entries and 8 MiB of combined index files per request.
-Larger repositories and other
-Git protocol extensions may require the native mode.
+The first lookup in each stored pack streams the whole pack for validation,
+including delta instructions and reconstructed sizes. Touched packs together
+must fit 64 MiB on disk and 64 MiB expanded, even on a shallow fetch.
+Larger repositories and other Git protocol extensions may require native mode.
 Set all three DRIVE9_GIT_AGS_{CA,CERT,KEY}_FILE paths for mutual TLS or
 omit all three for plaintext on the private network.
 
