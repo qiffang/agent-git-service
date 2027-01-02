@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/cache"
 	"github.com/go-git/go-git/v5/plumbing/format/packfile"
 	"github.com/go-git/go-git/v5/plumbing/format/pktline"
 	"github.com/go-git/go-git/v5/plumbing/protocol/packp"
@@ -86,7 +85,7 @@ func (op *Operation) goRead(ctx context.Context, route SmartRequest, open ReadBi
 	if r == nil || r.fs == nil || r.writable {
 		return ErrProtocol
 	}
-	store := filesystem.NewStorage(r.fs, cache.NewObjectLRUDefault())
+	store := goStorage(r.fs)
 	ad := packp.NewAdvRefs()
 	if err = advertiseRefs(ctx, r, store, ad); err != nil {
 		return err

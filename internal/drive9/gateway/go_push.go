@@ -7,10 +7,8 @@ import (
 	"io"
 
 	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/cache"
 	"github.com/go-git/go-git/v5/plumbing/format/packfile"
 	"github.com/go-git/go-git/v5/plumbing/format/pktline"
-	"github.com/go-git/go-git/v5/storage/filesystem"
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/receive"
@@ -114,7 +112,7 @@ func (op *Operation) goPush(ctx context.Context, policy RepositoryPolicy, limit 
 func (op *Operation) receivePack(ctx context.Context, r *repository, i receive.Intent, limit int64) error {
 	for _, u := range i.Updates {
 		if u.New != plumbing.ZeroHash.String() {
-			store := filesystem.NewStorage(r.fs, cache.NewObjectLRUDefault())
+			store := goStorage(r.fs)
 			var body bytes.Buffer
 			if err := bufferCGI(&body, op, limit); err != nil {
 				return err
