@@ -19,9 +19,9 @@ import (
 // independently verify cleanup before releasing the reservation.
 func (g *Supervised) RunRead(ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, limits LaunchLimits, in, out *os.File) error {
 	if g == nil {
-		return runHTTP(nil, nil, ctx, req, files, launch, limits, in, out, nil)
+		return runHTTP("", nil, nil, ctx, req, files, launch, limits, in, out, nil)
 	}
-	return runHTTP(g.launch, &g.watch, ctx, req, files, launch, limits, in, out, nil)
+	return runHTTP(g.workDir, g.launch, &g.watch, ctx, req, files, launch, limits, in, out, nil)
 }
 
 // RunPush requires a live Gate. Spool stdout privately until Gate.Report
@@ -36,9 +36,9 @@ func (g *Supervised) RunPush(ctx context.Context, req CGI, files *filepipe.Endpo
 		}
 		return syscall.EINVAL
 	}
-	return runHTTP(g.launch, &g.watch, ctx, req, files, launch, limits, in, out, gate)
+	return runHTTP(g.workDir, g.launch, &g.watch, ctx, req, files, launch, limits, in, out, gate)
 }
-func runHTTP(start func(*exec.Cmd) error, watch *connectionWatch, ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, limits LaunchLimits, in, out *os.File, gate *receive.Gate) error {
+func runHTTP(workDir string, start func(*exec.Cmd) error, watch *connectionWatch, ctx context.Context, req CGI, files *filepipe.Endpoint, launch adapter.Launch, limits LaunchLimits, in, out *os.File, gate *receive.Gate) error {
 	if in != nil {
 		defer in.Close()
 	}
@@ -48,7 +48,7 @@ func runHTTP(start func(*exec.Cmd) error, watch *connectionWatch, ctx context.Co
 	if start == nil || !fdlimit.Valid(limits.FileDescriptors) {
 		return syscall.EINVAL
 	}
-	if watch != nil {
+	if watch != nil && workDir == "" {
 		if err := watch.prepare(); err != nil {
 			return atStage("fuse.control", err)
 		}
@@ -60,6 +60,9 @@ func runHTTP(start func(*exec.Cmd) error, watch *connectionWatch, ctx context.Co
 			return err
 		}
 		*dest = id
+	}
+	if workDir != "" {
+		return job.runDisk(ctx, workDir, limits, in, out)
 	}
 	device, err := os.OpenFile("/dev/fuse", os.O_RDWR|unix.O_NOFOLLOW, 0)
 	if err != nil {

@@ -27,6 +27,7 @@ type LaunchLimits struct {
 }
 
 type Pool struct {
+	disk                                    bool
 	perSlot                                 Resources
 	capacity                                int
 	mu                                      sync.Mutex
@@ -62,6 +63,17 @@ func NewPool(total, perSlot Resources) (*Pool, error) {
 		cleanupLimit:   5 * time.Second,
 		residualLimit:  30 * time.Second,
 	}, nil
+}
+
+// NewDiskPool is the explicit staging mode. There is no automatic fallback
+// when the delegated cgroup or FUSE device is unavailable.
+func NewDiskPool(total, perSlot Resources) (*Pool, error) {
+	p, err := NewPool(total, perSlot)
+	if err == nil {
+		p.disk = true
+		p.queueLimit = 30 * time.Second
+	}
+	return p, err
 }
 
 // Reservation returns the fixed budget charged to each admitted operation.
@@ -102,20 +114,20 @@ func (p *Pool) acquire(ctx context.Context, tenant string) error {
 		if p.draining || !time.Now().Before(deadline) {
 			return ErrUnavailable
 		}
-		if p.tenants[tenant] >= 2 {
+		if !p.disk && p.tenants[tenant] >= 2 {
 			return ErrTenantBusy
 		}
-		if p.active < p.capacity {
+		if p.active < p.capacity && p.tenants[tenant] < 4 {
 			p.active++
 			p.inflight++
 			p.tenants[tenant]++
 			return nil
 		}
 		if !queued {
-			if p.queuedByTenant[tenant] >= 2 {
+			if !p.disk && p.queuedByTenant[tenant] >= 2 {
 				return ErrTenantBusy
 			}
-			if p.waiting >= 32 {
+			if p.waiting >= 32 && !p.disk || p.waiting >= 64 {
 				return ErrUnavailable
 			}
 			queued = true

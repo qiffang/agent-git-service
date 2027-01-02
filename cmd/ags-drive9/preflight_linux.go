@@ -97,6 +97,9 @@ func (f *emptyRepo) Call(_ context.Context, q *pb.FsRequest) (*pb.FsResponse, er
 			f.read.Store(true)
 		}
 		return &pb.FsResponse{Data: []byte(head[start:end]), Eof: end == int64(len(head))}, nil
+	case q.GetReadDir() != nil && q.GetReadDir().RelPath == "":
+		dir := &pb.FileAttr{Kind: pb.NodeKind_NODE_KIND_DIR, Mode: 0700}
+		return &pb.FsResponse{Entries: []*pb.DirEntry{{Name: "HEAD", Attr: attr}, {Name: "objects", Attr: dir}, {Name: "refs", Attr: dir}}}, nil
 	case q.GetClose() != nil || q.GetFlush() != nil || q.GetReadDir() != nil:
 		return &pb.FsResponse{}, nil
 	}

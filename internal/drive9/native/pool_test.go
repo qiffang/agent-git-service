@@ -260,3 +260,55 @@ func TestShutdownBeforeQuarantine(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 }
+
+func TestDiskAdmission(t *testing.T) {
+	slot := Resources{1, 1, 1, 1}
+	p, err := NewDiskPool(Resources{8, 8, 8, 8}, slot)
+	if err != nil || p.queueLimit != 30*time.Second {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if err = p.acquire(t.Context(), "a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = p.acquire(t.Context(), "b"); err != nil {
+		t.Fatal(err)
+	}
+	p.queueLimit = 10 * time.Millisecond
+	if err = p.acquire(t.Context(), "a"); err != ErrUnavailable || p.waiting != 0 {
+		t.Fatal(err)
+	}
+	p.queueLimit = time.Second
+	for _, abort := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(t.Context())
+		result := make(chan error, 1)
+		go func() { result <- p.acquire(ctx, "a") }()
+		deadline := time.Now().Add(time.Second)
+		for {
+			p.mu.Lock()
+			queued := p.queuedByTenant["a"] == 1
+			p.mu.Unlock()
+			if queued {
+				break
+			}
+			if time.Now().After(deadline) {
+				cancel()
+				t.Fatal("not queued")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		var want error
+		if abort {
+			cancel()
+			want = context.Canceled
+		} else {
+			p.free("a", false)
+		}
+		err = <-result
+		cancel()
+		if err != want || p.waiting != 0 || p.tenants["a"] != 4 {
+			t.Fatal(err)
+		}
+	}
+}

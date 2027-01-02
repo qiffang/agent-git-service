@@ -18,6 +18,7 @@ import (
 )
 
 type httpJob struct {
+	install           func(context.Context) error
 	watch             *connectionWatch
 	startCmd          func(*exec.Cmd) error
 	request           CGI
@@ -39,7 +40,7 @@ func (j httpJob) record() ([]byte, error) {
 	if j.files == nil || !j.request.Valid() || j.mount.TmpBytes == 0 || j.mount.TmpBytes > 1<<63-1 {
 		return nil, syscall.EINVAL
 	}
-	r := initRecord{Version: 1, ParentPID: j.pid, ParentIPC: j.ipc, ParentNet: j.network, Mount: j.mount, Length: j.request.Length, ProtocolLength: uint16(len(j.request.Protocol))}
+	r := initRecord{Disk: j.install != nil, Version: 1, ParentPID: j.pid, ParentIPC: j.ipc, ParentNet: j.network, Mount: j.mount, Length: j.request.Length, ProtocolLength: uint16(len(j.request.Protocol))}
 	r.Mount.UID, r.Mount.GID = j.launch.UID, j.launch.GID
 	switch {
 	case push:
@@ -144,7 +145,7 @@ func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 		peer.Close()
 		published = make(chan error, 1)
 		go func() {
-			e := servePublication(run, hook, j.gate)
+			e := servePublicationWithInstall(run, hook, j.gate, j.install)
 			if e != nil {
 				cancel()
 			}
@@ -164,39 +165,45 @@ func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 	}
 	in.Close()
 	out.Close()
-	if j.watch != nil {
+	if j.watch != nil && j.install == nil {
 		j.watch.pending = true
 	}
 	if err = sendRecord(config, data); err != nil {
 		return err
 	}
-	id, err := readMountReady(ready, digest)
-	if err != nil {
-		return atStage("init.mount", err)
-	}
-	if j.watch != nil {
-		if err = j.watch.observe(id); err != nil {
-			return err
+	if j.install != nil {
+		if err = checkAck(ready, digest); err != nil {
+			return atStage("disk.mount", err)
 		}
-	}
-	p, err = launchAdapter(run, device, j.files, j.launch, adapterCmd, j.startCmd, j.watch)
-	if err != nil {
-		return atStage("fuse.launch", err)
-	}
+	} else {
+		id, err := readMountReady(ready, digest)
+		if err != nil {
+			return atStage("init.mount", err)
+		}
+		if j.watch != nil {
+			if err = j.watch.observe(id); err != nil {
+				return err
+			}
+		}
+		p, err = launchAdapter(run, device, j.files, j.launch, adapterCmd, j.startCmd, j.watch)
+		if err != nil {
+			return atStage("fuse.launch", err)
+		}
 
-	// Loss before a verified Git result aborts the init and its descendants.
-	// Afterwards release init explicitly so unmount cannot race the result.
-	completed := make(chan struct{})
-	watched := make(chan struct{})
-	defer func() { close(completed); <-watched }()
-	go func() {
-		defer close(watched)
-		select {
-		case <-p.Lost():
-			result.Close()
-		case <-completed:
-		}
-	}()
+		// Loss before a verified Git result aborts the init and its descendants.
+		// Afterwards release init explicitly so unmount cannot race the result.
+		completed := make(chan struct{})
+		watched := make(chan struct{})
+		defer func() { close(completed); <-watched }()
+		go func() {
+			defer close(watched)
+			select {
+			case <-p.Lost():
+				result.Close()
+			case <-completed:
+			}
+		}()
+	}
 	if err = sendRecord(start, digest[:]); err != nil {
 		return err
 	}
@@ -210,13 +217,15 @@ func (j httpJob) run(ctx context.Context, device, in, out *os.File, initCmd, ada
 			return err
 		}
 	}
-	if err = j.files.WaitReleased(run, p.Lost()); err != nil {
-		return err
-	}
-	select {
-	case <-p.Lost():
-		return filepipe.ErrPipe
-	default:
+	if p != nil {
+		if err = j.files.WaitReleased(run, p.Lost()); err != nil {
+			return err
+		}
+		select {
+		case <-p.Lost():
+			return filepipe.ErrPipe
+		default:
+		}
 	}
 	return sendRecord(finish, digest[:])
 }

@@ -5,6 +5,7 @@ package native
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -22,6 +23,7 @@ type processControl interface {
 // Supervised adds process accounting to a fresh resource group. Pool
 // owns its lifecycle, including teardown after a partial Start.
 type Supervised struct {
+	scratch, workDir     string
 	watch                connectionWatch
 	base                 Group
 	create               func() (processControl, error)
@@ -48,6 +50,11 @@ func (g *Supervised) Start(ctx context.Context) error {
 	if g.stopped || ctx.Err() != nil {
 		return ErrUnavailable
 	}
+	if g.scratch != "" {
+		dir, err := os.MkdirTemp(g.scratch, "ags-")
+		g.workDir = dir
+		return err
+	}
 	c, err := g.create()
 	if err != nil {
 		if errors.Is(err, ErrResidual) {
@@ -64,6 +71,9 @@ func (g *Supervised) Start(ctx context.Context) error {
 func (g *Supervised) launch(cmd *exec.Cmd) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if !g.stopped && g.workDir != "" {
+		return cmd.Start()
+	}
 	if g.stopped || g.control == nil {
 		return ErrUnavailable
 	}
@@ -94,6 +104,9 @@ func (g *Supervised) Verify() error {
 	g.verifyOnce.Do(func() {
 		if g.control != nil {
 			g.verifyErr = disposeLeaf(g.control)
+		}
+		if g.workDir != "" {
+			g.verifyErr = os.RemoveAll(g.workDir)
 		}
 		g.verifyErr = errors.Join(g.verifyErr, g.watch.verifyGone(), g.watch.verifyHandles(), g.base.Verify())
 	})

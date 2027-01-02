@@ -3,6 +3,7 @@ package native
 import (
 	"os"
 	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -13,6 +14,22 @@ func (s mountSpec) enterRuntime() error {
 	if os.Getpid() != 1 || s.UID == 0 || s.GID == 0 || s.UID == ^uint32(0) || s.GID == ^uint32(0) {
 		return unix.EPERM
 	}
+	if err := pivot(); err != nil {
+		return err
+	}
+	if err := syscall.Setgroups(nil); err != nil {
+		return err
+	}
+	uid, gid := int(s.UID), int(s.GID)
+	if err := syscall.Setresgid(gid, gid, gid); err != nil {
+		return err
+	}
+	if err := syscall.Setresuid(uid, uid, uid); err != nil {
+		return err
+	}
+	return s.checkIdentity()
+}
+func pivot() error {
 	if err := unix.Chdir(gitRoot); err != nil {
 		return err
 	}
@@ -32,17 +49,47 @@ func (s mountSpec) enterRuntime() error {
 	if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0); errno != 0 {
 		return errno
 	}
-	if err := syscall.Setgroups(nil); err != nil {
+	return nil
+}
+
+// UID 0 here maps only to the non-root caller. Do not let exec of Git
+// reacquire namespace capabilities via its namespace-local root identity.
+func (s mountSpec) enterDisk(device *os.File) error {
+	ns, err := namespaceID("mnt")
+	if err != nil || ns == s.ParentMountNS || os.Geteuid() != 0 || os.Getegid() != 0 {
+		return unix.EPERM
+	}
+	st, err := device.Stat()
+	if err != nil || !st.IsDir() || device.Fd() != 3 {
+		return unix.EINVAL
+	}
+	if err = s.mountTree(3, true, unix.Mount); err != nil {
 		return err
 	}
-	uid, gid := int(s.UID), int(s.GID)
-	if err := syscall.Setresgid(gid, gid, gid); err != nil {
+	mounted, err := os.Stat(gitRoot + "/repo.git")
+	if err != nil || !os.SameFile(st, mounted) {
+		return unix.EPERM
+	}
+	if err = device.Close(); err != nil {
 		return err
 	}
-	if err := syscall.Setresuid(uid, uid, uid); err != nil {
+	if err = pivot(); err != nil {
 		return err
 	}
-	return s.checkIdentity()
+	const noRootLocked = 1 | 2 // SECBIT_NOROOT | SECBIT_NOROOT_LOCKED
+	if _, _, e := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_SECUREBITS, noRootLocked, 0, 0, 0, 0); e != 0 {
+		return e
+	}
+	if err = unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Cur: diskLimit, Max: diskLimit}); err != nil {
+		return err
+	}
+	var caps [2]unix.CapUserData
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	_, _, e := syscall.AllThreadsSyscall(unix.SYS_CAPSET, uintptr(unsafe.Pointer(&hdr)), uintptr(unsafe.Pointer(&caps)), 0)
+	if e != 0 {
+		return e
+	}
+	return nil
 }
 
 func (s mountSpec) checkIdentity() error {

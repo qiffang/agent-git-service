@@ -197,3 +197,23 @@ func TestServe(t *testing.T) {
 		})
 	}
 }
+
+func TestDiskEnvironment(t *testing.T) {
+	for _, name := range []string{"LISTEN", "METADB_DSN"} {
+		t.Setenv("DRIVE9_AGS_"+name, "fixture")
+	}
+	t.Setenv("DRIVE9_GIT_BACKEND_ADDRESS", "fixture")
+	t.Setenv("DRIVE9_GIT_AGS_TOKEN", "fixture")
+	t.Setenv("DRIVE9_AGS_CGROUP_DIR", "")
+	for _, dir := range []string{"", "relative", "/", "/tmp/../scratch", "/scratch"} {
+		t.Setenv("DRIVE9_AGS_SCRATCH_DIR", dir)
+		c, ok := environment()
+		if ok != (dir == "/scratch") || ok && (!c.disk || c.parent != dir) {
+			t.Fatal(dir)
+		}
+	}
+	t.Setenv("DRIVE9_AGS_CGROUP_DIR", "/sys/fs/cgroup")
+	if _, ok := environment(); ok {
+		t.Fatal("ambiguous runtime")
+	}
+}

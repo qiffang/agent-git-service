@@ -11,6 +11,7 @@ import (
 // Version 1 is read-only. Version 2 requires a writable mount and the
 // publication channel on descriptor 9, exclusively for receive-pack POST.
 type initRecord struct {
+	Disk                            bool
 	Version                         uint8
 	Nonce                           [32]byte
 	ParentPID, ParentIPC, ParentNet uint64

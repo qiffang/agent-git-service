@@ -138,11 +138,28 @@ func (g *processLeaf) remove() error {
 	return nil
 }
 
+func (p *Pool) CheckParent(parent *os.File) error {
+	if p.disk {
+		info, err := parent.Stat()
+		if err != nil || !info.IsDir() || os.Geteuid() == 0 || os.Getegid() == 0 {
+			return unix.EPERM
+		}
+		return nil
+	}
+	return CheckCgroupParent(parent)
+}
+
 // Supervise borrows the delegated parent for the full pool lifetime,
 // including delayed cleanup after a request returns.
 func (p *Pool) Supervise(parent *os.File, base Group) (*Supervised, error) {
 	if p == nil || parent == nil || base == nil {
 		return nil, unix.EINVAL
+	}
+	if p.disk {
+		if err := p.CheckParent(parent); err != nil {
+			return nil, err
+		}
+		return &Supervised{base: base, scratch: parent.Name()}, nil
 	}
 	return &Supervised{base: base, create: func() (processControl, error) {
 		leaf, err := newProcessLeaf(parent, p.Reservation())

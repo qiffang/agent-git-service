@@ -5,6 +5,7 @@ package main
 import (
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 )
 
 type config struct {
+	disk                                bool
 	poll                                time.Duration
 	listen, backend, token, dsn, parent string
 	slot, total                         native.Resources
@@ -27,6 +29,12 @@ func environment() (config, bool) {
 		token:   os.Getenv("DRIVE9_GIT_AGS_TOKEN"),
 		dsn:     os.Getenv("DRIVE9_AGS_METADB_DSN"),
 		parent:  os.Getenv("DRIVE9_AGS_CGROUP_DIR"),
+	}
+	if dir, ok := os.LookupEnv("DRIVE9_AGS_SCRATCH_DIR"); ok {
+		if c.parent != "" || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" {
+			return config{}, false
+		}
+		c.disk, c.parent = true, dir
 	}
 	for _, v := range []string{c.listen, c.backend, c.token, c.dsn, c.parent} {
 		if strings.TrimSpace(v) == "" {

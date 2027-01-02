@@ -219,3 +219,32 @@ func TestRelayIncomplete(t *testing.T) {
 		t.Fatal("accepted missing status")
 	}
 }
+
+func TestInstallBeforePublication(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		update Update
+		fail   error
+		want   error
+		order  string
+	}{
+		{"bad command", b, nil, ErrProtocol, ""},
+		{"write failed", a, io.ErrShortWrite, io.ErrShortWrite, "install"},
+		{"ok", a, nil, nil, "install publish"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			order := ""
+			gate, err := New(Intent{Updates: []Update{a}}, func(context.Context, Intent) (map[string]bool, error) {
+				order += " publish"
+				return map[string]bool{a.Ref: true}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = gate.ServeWithInstall(t.Context(), strings.NewReader(wire("", tc.update)), io.Discard, func(context.Context) error { order += "install"; return tc.fail })
+			if !errors.Is(err, tc.want) || order != tc.order {
+				t.Fatal(err, order)
+			}
+		})
+	}
+}

@@ -61,16 +61,18 @@ func run(ctx context.Context) int {
 	}
 	fd, err := unix.Open(c.parent, unix.O_DIRECTORY|unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {
-		logRuntimeFailure("cgroup.open", err)
+		logRuntimeFailure("runtime.open", err)
 		store.Close()
 		return 1
 	}
 	parent := os.NewFile(uintptr(fd), c.parent)
-	if err := native.CheckCgroupParent(parent); err != nil {
-		logRuntimeFailure("cgroup.parent", err)
-		parent.Close()
-		store.Close()
-		return 1
+	if !c.disk {
+		if err := native.CheckCgroupParent(parent); err != nil {
+			logRuntimeFailure("cgroup.parent", err)
+			parent.Close()
+			store.Close()
+			return 1
+		}
 	}
 	pool, ep, err := endpoints(c, store, parent)
 	if err != nil {
@@ -105,7 +107,11 @@ func run(ctx context.Context) int {
 }
 
 func endpoints(c config, store *metadb.Store, parent *os.File) (*native.Pool, *gateway.Endpoints, error) {
-	pool, err := native.NewPool(c.total, c.slot)
+	newPool := native.NewPool
+	if c.disk {
+		newPool = native.NewDiskPool
+	}
+	pool, err := newPool(c.total, c.slot)
 	if err != nil {
 		return nil, nil, err
 	}

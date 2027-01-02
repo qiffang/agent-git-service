@@ -62,3 +62,27 @@ func TestPreflight(t *testing.T) {
 		}
 	})
 }
+
+func TestDiskPreflight(t *testing.T) {
+	if os.Getenv("AGS_TEST_DISK") != "1" {
+		t.Skip("requires Linux user namespaces and installed AGS helpers")
+	}
+	dir := t.TempDir()
+	parent, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	slot := native.Resources{MemoryBytes: 512 << 20, Processes: 64, TmpBytes: 64 << 20, FileDescriptors: 256}
+	pool, err := native.NewDiskPool(slot, slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := config{disk: true, slot: slot, limits: gateway.ReadLimits{UID: 65534, GID: 65534, IDBytes: 65536, TmpBytes: 32 << 20}}
+	if err = preflight(t.Context(), c, parent, pool); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
+	}
+}

@@ -96,6 +96,14 @@ func ordinary(q *pb.FsRequest) bool {
 	return false
 }
 
+// TakeFS consumes the same single-use binding for a supervisor-owned disk copy.
+func (p *Endpoint) TakeFS(ctx context.Context, t Ticket, frame int, writable bool) (*repofs.FS, error) {
+	if p == nil || subtle.ConstantTimeCompare(t[:], p.ticket[:]) != 1 || !p.used.CompareAndSwap(false, true) {
+		return nil, ErrPipe
+	}
+	return repofs.New(ctx, p.files, frame, writable)
+}
+
 func (p *Endpoint) Serve(ctx context.Context, c net.Conn) error {
 	return p.ServeMonitored(ctx, c, func() {})
 }

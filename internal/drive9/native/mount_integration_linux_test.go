@@ -385,7 +385,7 @@ func testPrivateHTTP(t *testing.T, path string) {
 					done <- supervisedHTTP(ctx, path, tc.name == "ls-refs", files, tc.req, ep, launch, limits, input, output, gate)
 					return
 				}
-				done <- runHTTP((*exec.Cmd).Start, nil, ctx, tc.req, ep, launch, limits, input, output, gate)
+				done <- runHTTP("", (*exec.Cmd).Start, nil, ctx, tc.req, ep, launch, limits, input, output, gate)
 			}()
 			stop := context.AfterFunc(ctx, func() { r.Close() })
 			defer stop()

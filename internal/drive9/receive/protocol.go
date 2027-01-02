@@ -184,6 +184,12 @@ func (g *Gate) commands(r io.Reader) (Intent, error) {
 // Serve handles one private connection. The caller must abort the outer
 // transport on any error, including loss of an acknowledgement after commit.
 func (g *Gate) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
+	return g.ServeWithInstall(ctx, r, w, nil)
+}
+
+// ServeWithInstall installs staged objects only after validating the frozen
+// command list and before the authority checks targets and publishes refs.
+func (g *Gate) ServeWithInstall(ctx context.Context, r io.Reader, w io.Writer, install func(context.Context) error) error {
 	if !g.used.CompareAndSwap(false, true) {
 		return ErrProtocol
 	}
@@ -199,6 +205,11 @@ func (g *Gate) Serve(ctx context.Context, r io.Reader, w io.Writer) error {
 	}
 	if err = ctx.Err(); err != nil {
 		return err
+	}
+	if install != nil {
+		if err := install(ctx); err != nil {
+			return err
+		}
 	}
 	result, err := g.publish(ctx, req)
 	if err != nil || len(result) != len(req.Updates) || ctx.Err() != nil {

@@ -54,6 +54,9 @@ func (s mountSpec) stage(current uint64, fd int, mount func(string, string, stri
 	if fd < 3 || s.UID == 0 || s.GID == 0 || s.UID == ^uint32(0) || s.GID == ^uint32(0) || s.Writable > 1 || s.TmpBytes == 0 || s.TmpBytes > 1<<63-1 {
 		return unix.EINVAL
 	}
+	return s.mountTree(fd, false, mount)
+}
+func (s mountSpec) mountTree(fd int, disk bool, mount func(string, string, string, uintptr, string) error) error {
 	if err := mount("", "/", "", unix.MS_PRIVATE|unix.MS_REC, ""); err != nil {
 		return err
 	}
@@ -73,6 +76,9 @@ func (s mountSpec) stage(current uint64, fd int, mount func(string, string, stri
 			return err
 		}
 	}
+	if disk {
+		s.UID, s.GID = 0, 0
+	}
 	tmp := fmt.Sprintf("mode=0700,uid=%d,gid=%d,size=%d", s.UID, s.GID, s.TmpBytes)
 	if err := mount("tmpfs", gitRoot+"/tmp", "tmpfs", safe|unix.MS_NOEXEC, tmp); err != nil {
 		return err
@@ -86,6 +92,17 @@ func (s mountSpec) stage(current uint64, fd int, mount func(string, string, stri
 	flags := uintptr(safe | unix.MS_NOEXEC)
 	if s.Writable == 0 {
 		flags |= unix.MS_RDONLY
+	}
+	if disk {
+		// The inherited descriptor still names the parent's mount namespace.
+		source, err := os.Readlink("/proc/self/fd/3")
+		if err != nil {
+			return err
+		}
+		if err := mount(source, gitRoot+"/repo.git", "", unix.MS_BIND, ""); err != nil {
+			return err
+		}
+		return mount("", gitRoot+"/repo.git", "", unix.MS_BIND|unix.MS_REMOUNT|flags, "")
 	}
 	opts := fmt.Sprintf("fd=%d,rootmode=40000,user_id=%d,group_id=%d", fd, s.UID, s.GID)
 	return mount("ags", gitRoot+"/repo.git", "fuse", flags, opts)

@@ -14,6 +14,9 @@ import (
 // The private init reports either one hook connection or Git exiting before
 // any hook ran. Only Gate.Report may validate the latter's all-ng response.
 func servePublication(ctx context.Context, conn net.Conn, gate *receive.Gate) error {
+	return servePublicationWithInstall(ctx, conn, gate, nil)
+}
+func servePublicationWithInstall(ctx context.Context, conn net.Conn, gate *receive.Gate, install func(context.Context) error) error {
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
@@ -28,7 +31,7 @@ func servePublication(ctx context.Context, conn net.Conn, gate *receive.Gate) er
 		}
 		return ctx.Err()
 	case 1:
-		return gate.Serve(ctx, conn, conn)
+		return gate.ServeWithInstall(ctx, conn, conn, install)
 	default:
 		return receive.ErrProtocol
 	}

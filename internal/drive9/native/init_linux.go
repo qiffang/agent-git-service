@@ -50,27 +50,36 @@ func RunInit() error {
 			return unix.EPERM
 		}
 	}
-	if err = r.Mount.prepare(device); err != nil {
-		return err
+	var readyRecord []byte
+	if r.Disk {
+		if err = r.Mount.enterDisk(device); err != nil {
+			return err
+		}
+		readyRecord = digest[:]
+	} else {
+		if err = r.Mount.prepare(device); err != nil {
+			return err
+		}
+		if err = device.Close(); err != nil {
+			return err
+		}
+		info, err := os.Open("/proc/self/mountinfo")
+		if err != nil {
+			return err
+		}
+		id, err := connectionID(info, gitRoot+"/repo.git")
+		if e := info.Close(); e != nil {
+			return e
+		}
+		if err != nil {
+			return err
+		}
+		if err = r.Mount.enterRuntime(); err != nil {
+			return err
+		}
+		readyRecord = mountReady(digest, id)
 	}
-	if err = device.Close(); err != nil {
-		return err
-	}
-	info, err := os.Open("/proc/self/mountinfo")
-	if err != nil {
-		return err
-	}
-	id, err := connectionID(info, gitRoot+"/repo.git")
-	if e := info.Close(); e != nil {
-		return e
-	}
-	if err != nil {
-		return err
-	}
-	if err = r.Mount.enterRuntime(); err != nil {
-		return err
-	}
-	if _, err = ready.Write(mountReady(digest, id)); err != nil {
+	if _, err = ready.Write(readyRecord); err != nil {
 		return err
 	}
 	if err = ready.Close(); err != nil {

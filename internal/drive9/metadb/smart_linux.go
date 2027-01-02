@@ -40,7 +40,7 @@ func (a *Authority) SmartEndpoints(t gateway.Transport, token, backend string, p
 	if !ok || !hasBase || base.store != a.Store || p.store != a.Store {
 		return nil, errState
 	}
-	if err := native.CheckCgroupParent(parent); err != nil {
+	if err := pool.CheckParent(parent); err != nil {
 		return nil, err
 	}
 	return t.SmartEndpoints(token, a, backend, func(ctx context.Context, op *gateway.Operation, s *gateway.Server, b pb.Drive9GitBackendClient) error {
