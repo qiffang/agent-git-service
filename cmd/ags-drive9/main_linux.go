@@ -59,33 +59,45 @@ func run(ctx context.Context) int {
 	if err != nil {
 		return 1
 	}
-	fd, err := unix.Open(c.parent, unix.O_DIRECTORY|unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		logRuntimeFailure("cgroup.open", err)
-		store.Close()
-		return 1
+	var parent *os.File
+	if !c.goGit {
+		fd, err := unix.Open(c.parent, unix.O_DIRECTORY|unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+		if err != nil {
+			logRuntimeFailure("cgroup.open", err)
+			store.Close()
+			return 1
+		}
+		parent = os.NewFile(uintptr(fd), c.parent)
+		if err := native.CheckCgroupParent(parent); err != nil {
+			logRuntimeFailure("cgroup.parent", err)
+			parent.Close()
+			store.Close()
+			return 1
+		}
 	}
-	parent := os.NewFile(uintptr(fd), c.parent)
-	if err := native.CheckCgroupParent(parent); err != nil {
-		logRuntimeFailure("cgroup.parent", err)
-		parent.Close()
-		store.Close()
-		return 1
+	closeParent := func() error {
+		if parent != nil {
+			return parent.Close()
+		}
+		return nil
 	}
 	pool, ep, err := endpoints(c, store, parent)
 	if err != nil {
-		parent.Close()
+		closeParent()
 		store.Close()
 		return 1
 	}
-	if err = preflight(ctx, c, parent, pool); err != nil {
+	if !c.goGit {
+		err = preflight(ctx, c, parent, pool)
+	}
+	if err != nil {
 		logRuntimeFailure("git.discovery", err)
 		ep.Listener.Stop()
 		ep.Backend.Close()
 		shutdown, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 		defer cancel()
 		if drained, _ := pool.Shutdown(shutdown); drained {
-			parent.Close()
+			closeParent()
 		}
 		store.Close()
 		return 1
@@ -94,14 +106,14 @@ func run(ctx context.Context) int {
 	if err != nil {
 		ep.Listener.Stop()
 		ep.Backend.Close()
-		parent.Close()
+		closeParent()
 		store.Close()
 		return 1
 	}
 	worker := func(ctx context.Context) {
 		store.RunPolicyWorker(ctx, c.poll, ep.Gateway, pb.NewDrive9GitBackendClient(ep.Backend))
 	}
-	return serve(ctx, lis, ep.Listener, pool, ep.Backend, store, parent, 35*time.Second, worker)
+	return serve(ctx, lis, ep.Listener, pool, ep.Backend, store, closeParent, 35*time.Second, worker)
 }
 
 func endpoints(c config, store *metadb.Store, parent *os.File) (*native.Pool, *gateway.Endpoints, error) {
@@ -113,11 +125,11 @@ func endpoints(c config, store *metadb.Store, parent *os.File) (*native.Pool, *g
 	if err != nil {
 		return nil, nil, err
 	}
-	ep, err := a.SmartEndpoints(gateway.TransportFromEnvironment(), c.token, c.backend, pool, parent, func() native.Group { return &baseGroup{} }, c.limits)
+	ep, err := a.SmartEndpoints(gateway.TransportFromEnvironment(), c.token, c.backend, pool, parent, func() native.Group { return &baseGroup{} }, c.limits, c.goGit)
 	return pool, ep, err
 }
 
-func serve(ctx context.Context, lis net.Listener, s *grpc.Server, pool *native.Pool, backend, store, parent io.Closer, grace time.Duration, worker func(context.Context)) int {
+func serve(ctx context.Context, lis net.Listener, s *grpc.Server, pool *native.Pool, backend, store io.Closer, closeParent func() error, grace time.Duration, worker func(context.Context)) int {
 	workerCtx, stopWorker := context.WithCancel(ctx)
 	exited := make(chan struct{})
 	go func() { worker(workerCtx); close(exited) }()
@@ -153,7 +165,7 @@ func serve(ctx context.Context, lis net.Listener, s *grpc.Server, pool *native.P
 		return 1
 	}
 	closed := make(chan error, 1)
-	go func() { closed <- errors.Join(backend.Close(), store.Close(), parent.Close()) }()
+	go func() { closed <- errors.Join(backend.Close(), store.Close(), closeParent()) }()
 	select {
 	case closeErr := <-closed:
 		if shutdown.Err() == nil && serveErr == nil && err == nil && closeErr == nil {

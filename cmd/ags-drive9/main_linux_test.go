@@ -16,6 +16,7 @@ import (
 )
 
 func TestEnvironment(t *testing.T) {
+	t.Setenv("DRIVE9_AGS_GIT_MODE", "")
 	for k, v := range map[string]string{"DRIVE9_AGS_LISTEN": "127.0.0.1:0", "DRIVE9_GIT_BACKEND_ADDRESS": "127.0.0.1:1", "DRIVE9_GIT_AGS_TOKEN": "fixture", "DRIVE9_AGS_METADB_DSN": "/fixture", "DRIVE9_AGS_CGROUP_DIR": t.TempDir()} {
 		t.Setenv(k, v)
 		t.Run(k, func(t *testing.T) {
@@ -25,6 +26,16 @@ func TestEnvironment(t *testing.T) {
 			}
 		})
 	}
+	t.Run("git mode", func(t *testing.T) {
+		t.Setenv("DRIVE9_AGS_CGROUP_DIR", "")
+		for _, mode := range []string{"", "native", "go", "invalid"} {
+			t.Setenv("DRIVE9_AGS_GIT_MODE", mode)
+			c, ok := environment()
+			if ok != (mode == "go") || c.goGit != ok {
+				t.Fatal(mode, ok)
+			}
+		}
+	})
 	for _, name := range []string{"OUTBOX_POLL_MS", "MAX_SLOTS", "EXEC_UID", "EXEC_GID", "LIMIT_TMP_BYTES", "LIMIT_BODY_BYTES", "SLOT_MEMORY_BYTES", "SLOT_TMP_BYTES", "SLOT_PIDS", "SLOT_FDS"} {
 		key := "DRIVE9_AGS_" + name
 		t.Setenv(key, "")
@@ -150,7 +161,7 @@ func TestServe(t *testing.T) {
 			ready := make(chan struct{})
 			result := make(chan int, 1)
 			go func() {
-				result <- serve(ctx, accepting{lis, ready}, grpc.NewServer(), p, next(1), next(2), next(3), grace, worker)
+				result <- serve(ctx, accepting{lis, ready}, grpc.NewServer(), p, next(1), next(2), next(3).Close, grace, worker)
 			}()
 			if mode != "serve error" {
 				<-ready
