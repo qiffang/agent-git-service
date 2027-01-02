@@ -181,7 +181,7 @@ func (j httpJob) runDisk(ctx context.Context, dir string, limits LaunchLimits, i
 	if err = root.MkdirAll("objects/pack", 0700); err != nil {
 		return err
 	}
-	if err = root.WriteFile("config", []byte("[core]\n bare = true\n[receive]\n unpackLimit = 1\n"), 0600); err != nil {
+	if err = root.WriteFile("config", []byte("[core]\n bare = true\n[receive]\n unpackLimit = 1\n[pack]\n writeReverseIndex = false\n"), 0600); err != nil {
 		return err
 	}
 	device, err := root.Open(".")
@@ -189,6 +189,7 @@ func (j httpJob) runDisk(ctx context.Context, dir string, limits LaunchLimits, i
 		return err
 	}
 	j.install = d.install
+	j.diskFileLimit = d.fileLimit(j.gate != nil)
 	return j.run(ctx, device, in, out, func(run context.Context) *exec.Cmd {
 		cmd := exec.CommandContext(run, "/usr/local/bin/ags-init", strconv.FormatUint(limits.FileDescriptors, 10))
 		cmd.SysProcAttr = &syscall.SysProcAttr{
@@ -198,4 +199,13 @@ func (j httpJob) runDisk(ctx context.Context, dir string, limits LaunchLimits, i
 		}
 		return cmd
 	}, nil)
+}
+
+func (d *diskRepo) fileLimit(push bool) uint64 {
+	if !push {
+		return diskLimit
+	}
+	// Index-pack writes a pack and an index before proc-receive can
+	// validate their total. Reserve room for both while Git is running.
+	return uint64(d.remaining / 2)
 }

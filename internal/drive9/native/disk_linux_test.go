@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
+	"os/signal"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	pb "github.com/ngaut/agent-git-service/internal/drive9/agsv1"
 	"github.com/ngaut/agent-git-service/internal/drive9/repofs"
@@ -95,5 +98,79 @@ func TestDiskSnapshotAndWriteback(t *testing.T) {
 				t.Fatal(files.renamed)
 			}
 		})
+	}
+}
+
+func TestDiskPushLimit(t *testing.T) {
+	if os.Getenv("AGS_TEST_SMALL_RLIMIT") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestDiskPushLimit$")
+		cmd.Env = append(os.Environ(), "AGS_TEST_SMALL_RLIMIT=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+		return
+	}
+	signal.Ignore(syscall.SIGXFSZ)
+	d := diskRepo{remaining: 8193}
+	limit := d.fileLimit(true)
+	if limit != 4096 || d.fileLimit(false) != diskLimit {
+		t.Fatal(limit)
+	}
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: limit, Max: limit}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, ext := range []string{".pack", ".idx"} {
+		f, err := os.Create(dir + "/new" + ext)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.Write(make([]byte, limit)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.Write([]byte{1}); !errors.Is(err, syscall.EFBIG) {
+			t.Fatal(err)
+		}
+		if err = f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDiskCleanupBeforeReadmission(t *testing.T) {
+	if os.Geteuid() == 0 || os.Getegid() == 0 {
+		t.Skip("non-root scratch mode")
+	}
+	parent, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	slot := Resources{1, 1, 1, 1}
+	p, err := NewDiskPool(slot, slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.queueLimit = 20 * time.Millisecond
+	block := make(chan struct{})
+	base := &group{block: block, pipes: make(chan struct{})}
+	g, err := p.Supervise(parent, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- p.Run(t.Context(), "a", g, success) }()
+	<-base.pipes
+	_, before := os.Stat(g.workDir)
+	busy := p.acquire(t.Context(), "b")
+	close(block)
+	if err = <-done; err != nil || before != nil || busy != ErrUnavailable {
+		t.Fatal(err, before, busy)
+	}
+	if _, err = os.Stat(g.workDir); !os.IsNotExist(err) {
+		t.Fatal("scratch not removed")
+	}
+	if err = p.Run(t.Context(), "b", &group{}, success); err != nil {
+		t.Fatal(err)
 	}
 }

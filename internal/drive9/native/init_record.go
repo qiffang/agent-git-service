@@ -12,6 +12,7 @@ import (
 // publication channel on descriptor 9, exclusively for receive-pack POST.
 type initRecord struct {
 	Disk                            bool
+	DiskFileLimit                   uint64
 	Version                         uint8
 	Nonce                           [32]byte
 	ParentPID, ParentIPC, ParentNet uint64

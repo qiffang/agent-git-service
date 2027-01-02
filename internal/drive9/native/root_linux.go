@@ -54,9 +54,9 @@ func pivot() error {
 
 // UID 0 here maps only to the non-root caller. Do not let exec of Git
 // reacquire namespace capabilities via its namespace-local root identity.
-func (s mountSpec) enterDisk(device *os.File) error {
+func (s mountSpec) enterDisk(device *os.File, fileLimit uint64) error {
 	ns, err := namespaceID("mnt")
-	if err != nil || ns == s.ParentMountNS || os.Geteuid() != 0 || os.Getegid() != 0 {
+	if err != nil || fileLimit > diskLimit || ns == s.ParentMountNS || os.Geteuid() != 0 || os.Getegid() != 0 {
 		return unix.EPERM
 	}
 	st, err := device.Stat()
@@ -80,7 +80,7 @@ func (s mountSpec) enterDisk(device *os.File) error {
 	if _, _, e := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_SECUREBITS, noRootLocked, 0, 0, 0, 0); e != 0 {
 		return e
 	}
-	if err = unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Cur: diskLimit, Max: diskLimit}); err != nil {
+	if err = unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Cur: fileLimit, Max: fileLimit}); err != nil {
 		return err
 	}
 	var caps [2]unix.CapUserData
