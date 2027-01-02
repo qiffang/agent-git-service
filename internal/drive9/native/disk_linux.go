@@ -210,7 +210,7 @@ func (j httpJob) runDisk(ctx context.Context, dir string, limits LaunchLimits, i
 	if err = root.MkdirAll("objects/pack", 0700); err != nil {
 		return err
 	}
-	if err = root.WriteFile("config", []byte("[core]\n bare = true\n bigFileThreshold = 16m\n[receive]\n unpackLimit = 1\n[pack]\n writeReverseIndex = false\n"), 0600); err != nil {
+	if err = root.WriteFile("config", []byte("[core]\n bare = true\n bigFileThreshold = 16m\n[receive]\n unpackLimit = 1\n[pack]\n threads = 2\n writeReverseIndex = false\n"), 0600); err != nil {
 		return err
 	}
 	device, err := root.Open(".")
