@@ -14,7 +14,6 @@ import (
 )
 
 type config struct {
-	goGit                               bool
 	poll                                time.Duration
 	listen, backend, token, dsn, parent string
 	slot, total                         native.Resources
@@ -29,17 +28,7 @@ func environment() (config, bool) {
 		dsn:     os.Getenv("DRIVE9_AGS_METADB_DSN"),
 		parent:  os.Getenv("DRIVE9_AGS_CGROUP_DIR"),
 	}
-	switch os.Getenv("DRIVE9_AGS_GIT_MODE") {
-	case "", "native":
-		if strings.TrimSpace(c.parent) == "" {
-			return config{}, false
-		}
-	case "go":
-		c.goGit = true
-	default:
-		return config{}, false
-	}
-	for _, v := range []string{c.listen, c.backend, c.token, c.dsn} {
+	for _, v := range []string{c.listen, c.backend, c.token, c.dsn, c.parent} {
 		if strings.TrimSpace(v) == "" {
 			return config{}, false
 		}

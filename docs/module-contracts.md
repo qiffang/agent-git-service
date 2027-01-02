@@ -878,29 +878,9 @@ inside a newly created leaf.
 ### Private Linux gateway
 
 Build `./cmd/ags-drive9` separately. It serves only AGSGateway gRPC.
-Set DRIVE9_AGS_LISTEN, DRIVE9_GIT_BACKEND_ADDRESS, DRIVE9_GIT_AGS_TOKEN
-and DRIVE9_AGS_METADB_DSN. Supply credentials through the environment only.
-The default native mode also requires DRIVE9_AGS_CGROUP_DIR pointing to an
-exclusively delegated cgroup v2 directory. Native startup failures are fatal.
-
-For staging without a delegated cgroup or FUSE, set DRIVE9_AGS_GIT_MODE=go.
-This selects in-process Smart HTTP v0 on the bound Drive9 filesystem, with
-the same admission slots, repository authorization and PublishRefs checks.
-It starts no Git child and skips the native mount and CGI self-test. No
-automatic fallback occurs. Unset, empty or native selects the original path.
-Other values prevent startup.
-
-Go mode supports advertised tips, depth-based shallow fetch, full clone,
-atomic updates, push options and deletion. It rejects pushes with shallow
-boundaries. Negotiation is limited to 1 MiB, loose ref traversal to 4096
-entries and upload history to 4096 visited tips and commits. Go mode caps
-incoming packs and their expanded data at 64 MiB each and limits outgoing
-object selection to 64 MiB of decoded data. Packed lookups allow up to
-512 pack directory entries and 8 MiB of combined index files per request.
-The first lookup in each stored pack streams the whole pack for validation,
-including delta instructions and reconstructed sizes. Touched packs together
-must fit 64 MiB on disk and 64 MiB expanded, even on a shallow fetch.
-Larger repositories and other Git protocol extensions may require native mode.
+Set DRIVE9_AGS_LISTEN, DRIVE9_GIT_BACKEND_ADDRESS, DRIVE9_GIT_AGS_TOKEN,
+DRIVE9_AGS_METADB_DSN and DRIVE9_AGS_CGROUP_DIR (an exclusively delegated
+cgroup v2 directory). Supply credentials through the environment only.
 Set all three DRIVE9_GIT_AGS_{CA,CERT,KEY}_FILE paths for mutual TLS or
 omit all three for plaintext on the private network.
 
@@ -911,7 +891,7 @@ LIMIT_TMP_BYTES 33554432 and LIMIT_BODY_BYTES 67108864.
 The command validates budgets and opens the metadata connector before
 listening. Database and backend connections are lazy.
 
-In native mode, before opening the listener, the server advertises an empty in-memory
+Before opening the listener, the server advertises an empty in-memory
 repository via the supervised Git upload-pack discovery path. It requires
 a real HEAD read, a Git advertisement, and verified cleanup. No user
 credentials, repositories, or backend calls participate. The operation has
